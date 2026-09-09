@@ -89,6 +89,15 @@ final class Narrator {
     /// stays usable on the system voice while it runs.
     func prepareEngine() async {
         guard choice != .system, !isEngineReady else { return }
+        if let preparation { return await preparation.value }
+        let task = Task { await self.runPreparation() }
+        preparation = task
+        await task.value
+        preparation = nil
+    }
+
+    private func runPreparation() async {
+        guard choice != .system else { return }
         let chosen = choice
         status = "Preparing the voice model"
         do {
@@ -134,6 +143,13 @@ final class Narrator {
 
     /// How long one chunk may take before the system voice takes over.
     static let synthesisTimeout: Int = 60
+
+    /// How long a slide waits for the model to finish loading before falling
+    /// back. The models here become ready in well under this.
+    static let preparationWait: Int = 30
+
+    /// The in-flight `prepareEngine()`, so a slide can wait on it.
+    private var preparation: Task<Void, Never>?
 
     /// Per-model state for the model library.
     private(set) var modelStates: [String: ModelState] = [:]
@@ -305,7 +321,7 @@ final class Narrator {
     func pruneCache(for plan: Plan) {
         guard let cache = SpeechCache(planID: plan.id, paths: paths) else { return }
         let texts = plan.slides.flatMap { Self.chunks(in: $0.narration) }
-        cache.prune(keeping: texts, voice: voice, speed: speed)
+        cache.prune(keeping: texts, engine: choice.rawValue, voice: voice, speed: speed)
     }
 
     func stop() {
@@ -447,15 +463,28 @@ final class Narrator {
     /// Synthesises one sentence, falling back to the system voice rather than
     /// going silent.
     private func synthesize(_ text: String, planID: UUID) async -> SpeechAudio? {
+        // The model usually finishes loading a few seconds after launch. A
+        // slide narrated in that window should wait for it rather than settle
+        // for the system voice — waiting a moment is better than the wrong
+        // voice.
+        if !isEngineReady, choice != .system, let preparation {
+            status = "Waiting for \(SpeechModel.model(for: choice).name)"
+            _ = try? await withTimeout(seconds: Self.preparationWait) {
+                await preparation.value
+            }
+            status = nil
+        }
+
+        let chosen = isEngineReady ? choice : EngineChoice.system
+
         // A plan presented a second time, or a slide a revision did not touch,
         // costs nothing at all.
         let cache = SpeechCache(planID: planID, paths: paths)
-        if let cached = cache?.load(text: text, voice: voice, speed: speed) {
+        if let cached = cache?.load(text: text, engine: chosen.rawValue, voice: voice, speed: speed) {
             log.info("Cached: \(Double(cached.samples.count) / cached.sampleRate, format: .fixed(precision: 1))s of audio, no synthesis")
             return cached
         }
 
-        let chosen = isEngineReady ? choice : .system
         let qwen3 = self.qwen3
         let supertonic = self.supertonic
         let kokoro = self.kokoro
@@ -468,6 +497,9 @@ final class Narrator {
         return await Task(priority: .userInitiated) { () -> SpeechAudio? in
             let started = ContinuousClock.now
             var audio: SpeechAudio?
+            // Which engine really made the audio, which is not always the one
+            // the user picked.
+            var producedBy = chosen.rawValue
             do {
                 // Bounded: a model that stalls falls back to the system voice
                 // rather than leaving the slide silent for ever.
@@ -479,17 +511,20 @@ final class Narrator {
                     case .system: return try await system.synthesize(text)
                     }
                 }
+                producedBy = chosen.rawValue
             } catch is SpeechTimeout {
                 log.error("\(chosen.rawValue, privacy: .public) took longer than \(Self.synthesisTimeout)s; using the system voice")
             } catch {
                 log.error("\(chosen.rawValue, privacy: .public) synthesis failed: \(error.localizedDescription, privacy: .public)")
             }
             if audio == nil {
-                // Fall back rather than go silent.
+                // Fall back rather than go silent, and record that it was the
+                // fallback so the chosen engine's cache stays clean.
                 audio = try? await system.synthesize(text)
+                producedBy = EngineChoice.system.rawValue
             }
             if let audio {
-                cache?.save(audio, text: text, voice: voice, speed: speed)
+                cache?.save(audio, text: text, engine: producedBy, voice: voice, speed: speed)
                 let took = started.duration(to: .now)
                 let millis = took.components.seconds * 1000
                     + Int64(took.components.attoseconds / 1_000_000_000_000_000)

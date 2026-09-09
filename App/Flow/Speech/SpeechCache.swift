@@ -10,6 +10,12 @@ import FlowCore
 /// that again, and after a revision only the slides whose words actually
 /// changed should be re-synthesised. The key is the text itself, so that falls
 /// out for free.
+///
+/// The key names the engine that actually produced the audio, not the engine
+/// the user selected. Those differ whenever a slide is narrated before the
+/// chosen model has finished loading and the system voice stands in. Keying on
+/// the selection filed that stand-in under the real engine's name, and the
+/// slide then played the fallback for ever.
 struct SpeechCache: Sendable {
 
     /// `plan-folder/audio/<voice>-<speed>-<hash>.wav`
@@ -22,8 +28,8 @@ struct SpeechCache: Sendable {
 
     /// Stored as 16-bit PCM: half the size of the float samples, and the
     /// difference is inaudible for speech.
-    func load(text: String, voice: String, speed: Float) -> SpeechAudio? {
-        let url = fileURL(text: text, voice: voice, speed: speed)
+    func load(text: String, engine: String, voice: String, speed: Float) -> SpeechAudio? {
+        let url = fileURL(text: text, engine: engine, voice: voice, speed: speed)
         guard FileManager.default.fileExists(atPath: url.path),
               let file = try? AVAudioFile(forReading: url) else { return nil }
 
@@ -42,9 +48,9 @@ struct SpeechCache: Sendable {
         return SpeechAudio(samples: samples, sampleRate: file.fileFormat.sampleRate)
     }
 
-    func save(_ audio: SpeechAudio, text: String, voice: String, speed: Float) {
+    func save(_ audio: SpeechAudio, text: String, engine: String, voice: String, speed: Float) {
         guard let buffer = audio.makeBuffer() else { return }
-        let url = fileURL(text: text, voice: voice, speed: speed)
+        let url = fileURL(text: text, engine: engine, voice: voice, speed: speed)
         try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
 
         guard let output = AVAudioFormat(
@@ -66,8 +72,10 @@ struct SpeechCache: Sendable {
 
     /// Drops audio for narration the plan no longer contains, so a revised plan
     /// does not keep the old version's speech for ever.
-    func prune(keeping texts: [String], voice: String, speed: Float) {
-        let keep = Set(texts.map { fileURL(text: $0, voice: voice, speed: speed).lastPathComponent })
+    func prune(keeping texts: [String], engine: String, voice: String, speed: Float) {
+        let keep = Set(texts.map {
+            fileURL(text: $0, engine: engine, voice: voice, speed: speed).lastPathComponent
+        })
         let existing = (try? FileManager.default.contentsOfDirectory(
             at: directory,
             includingPropertiesForKeys: nil
@@ -77,10 +85,11 @@ struct SpeechCache: Sendable {
         }
     }
 
-    private func fileURL(text: String, voice: String, speed: Float) -> URL {
+    private func fileURL(text: String, engine: String, voice: String, speed: Float) -> URL {
         let digest = SHA256.hash(data: Data(text.utf8))
         let hash = digest.compactMap { String(format: "%02x", $0) }.joined().prefix(16)
         let rate = String(format: "%.2f", speed)
-        return directory.appendingPathComponent("\(voice)-\(rate)-\(hash).wav")
+        let name = voice.isEmpty ? engine : "\(engine)-\(voice)"
+        return directory.appendingPathComponent("\(name)-\(rate)-\(hash).wav")
     }
 }
