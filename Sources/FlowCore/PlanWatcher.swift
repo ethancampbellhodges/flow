@@ -1,0 +1,107 @@
+import Foundation
+
+/// Watches Flow's storage with FSEvents and reports changes as an async
+/// stream. This is how the app learns that `flow-mcp` wrote a plan, without
+/// any socket between the two processes.
+public final class PlanWatcher: @unchecked Sendable {
+
+    public enum Change: Sendable {
+        case plans
+        case comments
+        case presentRequested
+    }
+
+    private var stream: FSEventStreamRef?
+    private let queue = DispatchQueue(label: "com.flow.planwatcher")
+    private var handler: (@Sendable (Change) -> Void)?
+    private var pending: Set<String> = []
+    private var debounce: DispatchWorkItem?
+
+    public let paths: FlowPaths
+
+    public init(paths: FlowPaths = .default) {
+        self.paths = paths
+    }
+
+    deinit { stop() }
+
+    /// Emits a change after a short quiet period, so one revision that
+    /// rewrites several files produces one update, not five.
+    public func start(onChange: @escaping @Sendable (Change) -> Void) {
+        stop()
+        self.handler = onChange
+        try? paths.createDirectories()
+
+        let watched = [paths.root.path] as CFArray
+        var context = FSEventStreamContext(
+            version: 0,
+            info: Unmanaged.passUnretained(self).toOpaque(),
+            retain: nil,
+            release: nil,
+            copyDescription: nil
+        )
+
+        let callback: FSEventStreamCallback = { _, info, count, eventPaths, _, _ in
+            guard let info else { return }
+            let watcher = Unmanaged<PlanWatcher>.fromOpaque(info).takeUnretainedValue()
+            guard let changed = unsafeBitCast(eventPaths, to: NSArray.self) as? [String] else { return }
+            watcher.received(paths: Array(changed.prefix(Int(count))))
+        }
+
+        guard let stream = FSEventStreamCreate(
+            kCFAllocatorDefault,
+            callback,
+            &context,
+            watched,
+            FSEventStreamEventId(kFSEventStreamEventIdSinceNow),
+            0.1,
+            FSEventStreamCreateFlags(kFSEventStreamCreateFlagFileEvents | kFSEventStreamCreateFlagNoDefer)
+        ) else { return }
+
+        self.stream = stream
+        FSEventStreamSetDispatchQueue(stream, queue)
+        FSEventStreamStart(stream)
+    }
+
+    public func stop() {
+        guard let stream else { return }
+        FSEventStreamStop(stream)
+        FSEventStreamInvalidate(stream)
+        FSEventStreamRelease(stream)
+        self.stream = nil
+    }
+
+    private func received(paths: [String]) {
+        queue.async {
+            for path in paths {
+                // Ignore the temp files that atomic writes leave behind.
+                if (path as NSString).lastPathComponent.hasPrefix(".") { continue }
+                self.pending.insert(path)
+            }
+            guard !self.pending.isEmpty else { return }
+
+            self.debounce?.cancel()
+            let work = DispatchWorkItem { [weak self] in
+                guard let self, let handler = self.handler else { return }
+                let changed = self.pending
+                self.pending.removeAll()
+                for change in self.classify(changed) {
+                    handler(change)
+                }
+            }
+            self.debounce = work
+            self.queue.asyncAfter(deadline: .now() + 0.15, execute: work)
+        }
+    }
+
+    func classify(_ changed: Set<String>) -> [Change] {
+        var changes: [Change] = []
+        let signal = paths.presentSignal.path
+        if changed.contains(where: { $0 == signal }) { changes.append(.presentRequested) }
+        if changed.contains(where: { $0.hasPrefix(paths.plans.path) || $0.hasPrefix(paths.versions.path) }) {
+            changes.append(.plans)
+        }
+        if changed.contains(where: { $0.hasPrefix(paths.comments.path) }) { changes.append(.comments) }
+        return changes
+    }
+}
