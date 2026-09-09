@@ -53,7 +53,7 @@ final class Narrator {
     private let supertonic: SupertonicSpeechEngine
     private let kokoro: KokoroSpeechEngine
     private let system = SystemSpeechEngine()
-    private let paths: FlowPaths
+    let paths: FlowPaths
     private var currentPlanID: UUID?
 
     /// `log show --predicate 'subsystem == "com.flow.Flow"'` says which engine
@@ -91,15 +91,15 @@ final class Narrator {
             case .supertonic:
                 await supertonic.setVoice(voice)
                 await supertonic.setSpeed(speed)
-                try await supertonic.prepare { [weak self] message in
-                    Task { @MainActor in self?.status = message }
+                try await supertonic.prepare { [weak self] fraction, message in
+                    Task { @MainActor in self?.report(chosen, fraction, message) }
                 }
                 activeEngineName = supertonic.name
             case .kokoro:
                 await kokoro.setVoice(voice)
                 await kokoro.setSpeed(speed)
-                try await kokoro.prepare { [weak self] message in
-                    Task { @MainActor in self?.status = message }
+                try await kokoro.prepare { [weak self] fraction, message in
+                    Task { @MainActor in self?.report(chosen, fraction, message) }
                 }
                 activeEngineName = kokoro.name
             case .system:
@@ -118,6 +118,126 @@ final class Narrator {
             status = "\(chosen.label) is unavailable, using the system voice. \(error.localizedDescription)"
             log.error("\(chosen.rawValue, privacy: .public) failed, falling back: \(error.localizedDescription, privacy: .public)")
         }
+    }
+
+    /// Per-model state for the model library.
+    private(set) var modelStates: [String: ModelState] = [:]
+
+    private func report(_ engine: EngineChoice, _ fraction: Double, _ message: String) {
+        status = message
+        let model = SpeechModel.model(for: engine)
+        modelStates[model.id] = .downloading(fraction: fraction, message: message)
+    }
+
+    /// Reads what is actually on disk. Called when the library opens, so the
+    /// rows reflect reality rather than what the app remembers.
+    func refreshModelStates() {
+        for model in SpeechModel.all {
+            if model.isBuiltIn {
+                modelStates[model.id] = .builtIn
+                continue
+            }
+            if case .downloading = modelStates[model.id] { continue }
+            if let bytes = installedBytes(of: model) {
+                modelStates[model.id] = .installed(bytes: bytes)
+            } else {
+                modelStates[model.id] = .notInstalled
+            }
+        }
+    }
+
+    func state(of model: SpeechModel) -> ModelState {
+        modelStates[model.id] ?? (model.isBuiltIn ? .builtIn : .notInstalled)
+    }
+
+    /// Total size of a model's directory, or nil when it is not installed.
+    private func installedBytes(of model: SpeechModel) -> Int64? {
+        guard let directory = model.directory(in: paths),
+              let files = FileManager.default.enumerator(
+                  at: directory,
+                  includingPropertiesForKeys: [.fileSizeKey]
+              ) else { return nil }
+        var total: Int64 = 0
+        for case let url as URL in files {
+            total += Int64((try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0)
+        }
+        return total > 0 ? total : nil
+    }
+
+    /// Downloads a model without switching to it, so the library can fetch one
+    /// in the background while another keeps speaking.
+    func download(_ model: SpeechModel) async {
+        guard !model.isBuiltIn else { return }
+        modelStates[model.id] = .downloading(fraction: 0, message: "Starting")
+        do {
+            switch model.engine {
+            case .supertonic:
+                try await supertonic.prepare { [weak self] fraction, message in
+                    Task { @MainActor in
+                        self?.modelStates[model.id] = .downloading(fraction: fraction, message: message)
+                    }
+                }
+            case .kokoro:
+                try await kokoro.prepare { [weak self] fraction, message in
+                    Task { @MainActor in
+                        self?.modelStates[model.id] = .downloading(fraction: fraction, message: message)
+                    }
+                }
+            case .system:
+                return
+            }
+            if model.engine == choice {
+                isEngineReady = true
+                activeEngineName = model.name
+                status = nil
+            }
+            refreshModelStates()
+        } catch {
+            modelStates[model.id] = .failed(error.localizedDescription)
+            log.error("Downloading \(model.id, privacy: .public) failed: \(error.localizedDescription, privacy: .public)")
+        }
+    }
+
+    /// Deletes a downloaded model to reclaim the disk. Refuses to delete the
+    /// one currently speaking, so the app cannot be left mute.
+    @discardableResult
+    func delete(_ model: SpeechModel) -> Bool {
+        guard !model.isBuiltIn, model.engine != choice,
+              let directory = model.directory(in: paths) else { return false }
+        try? FileManager.default.removeItem(at: directory)
+        refreshModelStates()
+        return true
+    }
+
+    /// Files under `models/` that no model in the library owns — left behind by
+    /// an engine that has since been replaced. Without this they would sit on
+    /// the disk with nothing in the UI able to remove them.
+    func orphanedModelFiles() -> (urls: [URL], bytes: Int64) {
+        let known = Set(SpeechModel.all.compactMap(\.directoryName))
+        let entries = (try? FileManager.default.contentsOfDirectory(
+            at: paths.models,
+            includingPropertiesForKeys: [.fileSizeKey, .isDirectoryKey]
+        )) ?? []
+
+        var urls: [URL] = []
+        var total: Int64 = 0
+        for entry in entries where !known.contains(entry.lastPathComponent) {
+            urls.append(entry)
+            if let files = FileManager.default.enumerator(at: entry, includingPropertiesForKeys: [.fileSizeKey]) {
+                for case let url as URL in files {
+                    total += Int64((try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0)
+                }
+            }
+            total += Int64((try? entry.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0)
+        }
+        return (urls, total)
+    }
+
+    func removeOrphanedModelFiles() {
+        for url in orphanedModelFiles().urls {
+            try? FileManager.default.removeItem(at: url)
+        }
+        refreshModelStates()
     }
 
     /// Voices the chosen engine offers.

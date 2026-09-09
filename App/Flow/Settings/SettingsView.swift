@@ -14,27 +14,35 @@ struct SettingsView: View {
 struct SpeechSettings: View {
     @Environment(Narrator.self) private var narrator
     @State private var voices: [String] = []
+    @State private var showingLibrary = false
+
+    private var model: SpeechModel { SpeechModel.model(for: narrator.choice) }
 
     var body: some View {
         @Bindable var narrator = narrator
         Form {
             Section {
-                Picker("Engine", selection: Binding(
-                    get: { narrator.choice },
-                    set: { choice in Task { await narrator.use(choice) } }
-                )) {
-                    ForEach(Narrator.EngineChoice.allCases, id: \.self) { choice in
-                        Text(choice.label).tag(choice)
+                LabeledContent("Speech model") {
+                    HStack(spacing: 8) {
+                        Text(model.name)
+                        if !narrator.isEngineReady && narrator.choice != .system {
+                            ProgressView().controlSize(.small)
+                        }
                     }
                 }
                 LabeledContent("Speaking now", value: narrator.activeEngineName)
+                Button("Model Library…") { showingLibrary = true }
+            } header: {
+                Text("Model")
             } footer: {
                 // Say plainly which engine is live, rather than implying the
                 // chosen one when the fallback is doing the work.
                 if narrator.choice != .system && !narrator.isEngineReady {
-                    Text("\(narrator.choice.label) is not ready yet. The system voice speaks until it is.")
+                    Text("\(model.name) is not ready yet. The system voice speaks until it is.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
+                } else if let status = narrator.status {
+                    Text(status).font(.caption).foregroundStyle(.secondary)
                 }
             }
 
@@ -54,18 +62,13 @@ struct SpeechSettings: View {
                             .monospacedDigit()
                             .frame(width: 44)
                     }
-
-                    if let status = narrator.status {
-                        Text(status).font(.caption).foregroundStyle(.secondary)
-                    }
-                    Button("Download and warm up") {
-                        Task { await narrator.prepareEngine() }
-                    }
-                    .disabled(narrator.isEngineReady)
                 }
             }
         }
         .formStyle(.grouped)
+        .sheet(isPresented: $showingLibrary) {
+            ModelLibraryView().environment(narrator)
+        }
         .task(id: "\(narrator.choice)-\(narrator.isEngineReady)") {
             voices = await narrator.availableVoices()
         }

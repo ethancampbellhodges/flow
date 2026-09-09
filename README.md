@@ -112,10 +112,13 @@ and a long prose slide scrolls.
 
 ## Speech
 
-Two local engines, both on the Neural Engine through CoreML, plus the macOS
-system voice as a fallback that is always available. Pick one in Settings; it
-says which engine is actually speaking, so the fallback is never mistaken for
-the real thing.
+Settings → Speech → **Model Library** lists every voice model, what it costs in
+disk, and how it actually performs. Install one, switch between them, delete the
+ones you are not using. The app says which engine is really speaking, so the
+system-voice fallback is never mistaken for the real thing.
+
+Ratings in the library are measured on this machine, not taken from the model
+cards — the published figures did not reproduce here.
 
 | Engine | Default? | Voices | Measured on an M-series Mac |
 | --- | --- | --- | --- |
@@ -127,9 +130,10 @@ Supertonic is about 1.7x quicker to the first word and 1.4–2.4x quicker
 overall. Its published figure of 167x real time did not reproduce here.
 Note it is the larger download of the two: about 760 MB against Kokoro's 310 MB.
 
-Models download on first launch into `~/Library/Application Support/Flow/models`.
-Until one is ready — and on any synthesis failure — the system voice speaks, so
-the app is never silent.
+Models download into `~/Library/Application Support/Flow/models`, one directory
+each. Until one is ready — and on any synthesis failure — the system voice
+speaks, so the app is never silent. The library also spots files left behind by
+a model Flow no longer ships and offers to reclaim the space.
 
 ### Staying ahead of playback
 

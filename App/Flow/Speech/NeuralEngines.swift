@@ -30,16 +30,16 @@ actor SupertonicSpeechEngine: SpeechEngine {
     var isReady: Bool { model != nil }
     var voices: [String] { model?.availableVoices ?? ["F1", "F2", "F3", "F4", "F5", "M1", "M2", "M3", "M4", "M5"] }
 
-    func prepare(progress: @Sendable @escaping (String) -> Void = { _ in }) async throws {
+    func prepare(progress: @Sendable @escaping (Double, String) -> Void = { _, _ in }) async throws {
         guard model == nil else { return }
         let model = try await SupertonicTTSModel.fromPretrained(
             cacheDir: cacheDirectory.appendingPathComponent("supertonic", isDirectory: true),
             computeUnits: .all
-        ) { _, message in progress(message) }
+        ) { fraction, message in progress(fraction, message) }
 
         // Compile the Neural Engine graphs before anyone asks for speech, so
         // the first slide is not the one that pays for it.
-        progress("Warming up")
+        progress(0.95, "Warming up")
         _ = try? model.synthesize(
             text: "This is a warm up sentence, long enough to be a realistic first slide.",
             voice: voice,
@@ -93,12 +93,12 @@ actor KokoroSpeechEngine: SpeechEngine {
     var isReady: Bool { model != nil }
     var voices: [String] { model?.availableVoices ?? [KokoroSpeechEngine.defaultVoice] }
 
-    func prepare(progress: @Sendable @escaping (String) -> Void = { _ in }) async throws {
+    func prepare(progress: @Sendable @escaping (Double, String) -> Void = { _, _ in }) async throws {
         guard model == nil else { return }
         let model = try await KokoroTTSModel.fromPretrained(
             cacheDir: cacheDirectory.appendingPathComponent("kokoro", isDirectory: true)
-        ) { _, message in progress(message) }
-        progress("Warming up")
+        ) { fraction, message in progress(fraction, message) }
+        progress(0.95, "Warming up")
         try? model.warmUp()
         self.model = model
     }
