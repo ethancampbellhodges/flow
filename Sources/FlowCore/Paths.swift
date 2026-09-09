@@ -58,8 +58,19 @@ public struct FlowPaths: Sendable, Hashable {
             return FlowPaths(root: URL(fileURLWithPath: override, isDirectory: true))
         }
         let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-        return FlowPaths(root: support.appendingPathComponent("Flow", isDirectory: true))
+        return FlowPaths(root: support.appendingPathComponent(libraryName, isDirectory: true))
     }()
+
+    /// A development build keeps its own library, so testing a half-finished
+    /// change cannot damage the plans you actually depend on. Flow is used to
+    /// change Flow, so the two really do run side by side.
+    ///
+    /// `flow-mcp` has no bundle and falls through to the stable name; the app
+    /// passes `FLOW_HOME` when it wants the server pointed elsewhere.
+    private static var libraryName: String {
+        guard let identifier = Bundle.main.bundleIdentifier else { return "Flow" }
+        return identifier.hasSuffix(".dev") ? "Flow-dev" : "Flow"
+    }
 
     /// Holds one folder per plan.
     public var plans: URL { root.appendingPathComponent("plans", isDirectory: true) }

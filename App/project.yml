@@ -33,8 +33,20 @@ targets:
       - package: SpeechSwift
         product: KokoroTTS
     settings:
+      configs:
+        # Debug and Release are two apps that can run side by side. Flow is used
+        # to change Flow, so the copy you rely on must not be the copy you are
+        # busy rebuilding. The `.dev` suffix also gives the debug build its own
+        # plan library — see FlowPaths.libraryName.
+        Debug:
+          PRODUCT_BUNDLE_IDENTIFIER: com.flow.Flow.dev
+          PRODUCT_NAME: Flow Dev
+          INFOPLIST_KEY_CFBundleDisplayName: Flow Dev
+        Release:
+          PRODUCT_BUNDLE_IDENTIFIER: com.flow.Flow
+          PRODUCT_NAME: Flow
+          INFOPLIST_KEY_CFBundleDisplayName: Flow
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: com.flow.Flow
         MARKETING_VERSION: "0.1.0"
         CURRENT_PROJECT_VERSION: "1"
         GENERATE_INFOPLIST_FILE: YES

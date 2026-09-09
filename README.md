@@ -70,15 +70,35 @@ app shows the same record with a **Show in Finder** button.
 
 ## Setup
 
-Needs macOS 14+, Apple Silicon, Xcode 26, and
+Needs macOS 15+, Apple Silicon, Xcode 26, and
 [XcodeGen](https://github.com/yonaskolb/XcodeGen) (`brew install xcodegen`).
 
 ```bash
 ./scripts/install.sh          # builds flow-mcp, installs the skill
 claude mcp add flow --scope user -- "$PWD/.build/release/flow-mcp"
-./scripts/generate.sh         # generates App/Flow.xcodeproj
-open App/Flow.xcodeproj       # then Run
+./scripts/install-app.sh      # builds and installs /Applications/Flow.app
 ```
+
+## Two builds, on purpose
+
+Flow is used to plan and build changes to Flow, so the copy you rely on must not
+be the copy you are busy rebuilding.
+
+| | Flow | Flow Dev |
+| --- | --- | --- |
+| Built as | Release | Debug |
+| Lives in | `/Applications/Flow.app` | DerivedData |
+| Bundle id | `com.flow.Flow` | `com.flow.Flow.dev` |
+| Plans in | `~/Library/Application Support/Flow` | `…/Flow-dev` |
+
+They run side by side and cannot see each other's plans: the library is chosen
+from the bundle id, and the app passes `FLOW_HOME` to the MCP server it spawns
+so the server writes where its own app reads. Rebuilding the dev app cannot
+disturb a presentation running in the stable one.
+
+Use the stable app to plan and build. Test the result in Flow Dev
+(`open App/Flow.xcodeproj`, then Run). When you are happy with it,
+`./scripts/install-app.sh` promotes it — it quits the running stable app first.
 
 The first build compiles MLX's Metal shaders. If Xcode says the Metal toolchain
 is missing:
@@ -154,17 +174,35 @@ the work is divided matters more than raw throughput:
 
 ## What Flow's Claude session may do
 
-It runs in your project directory with:
+Two access levels, and the narrow one is the default.
+
+**Planning** — writing a new plan, and revising one from your comments:
 
 ```
 --allowedTools "mcp__flow__*,Read,Grep,Glob"
---permission-mode acceptEdits --permission-prompts none
---strict-mcp-config
 ```
 
-It can read your code, so it plans well. It can write only to Flow's plan store.
-It cannot edit your repository, and it can never block waiting for you to
-approve something. Set a spend ceiling per revision in Settings.
+It reads your code so the plan fits reality, and writes only into Flow's plan
+store. It cannot touch your files.
+
+**Building** — only when you press **Build** on a plan:
+
+```
+--allowedTools "mcp__flow__*,Read,Grep,Glob,Edit,Write,NotebookEdit,Bash,TodoWrite"
+```
+
+It edits the project, runs builds and tests, and updates the plan to match what
+it actually built. It is told not to commit, so the work stays in your working
+tree where you can read it.
+
+Before building, Flow checks git and says what state the tree is in — clean, or
+how many files are already uncommitted — because that is the difference between
+being able to undo the changes and not. The same dialog offers **Copy Prompt
+Instead**, which hands the plan to your own terminal session by id.
+
+Both levels run with `--permission-mode acceptEdits --permission-prompts none`,
+so nothing ever blocks waiting for approval; anything outside the allowlist is
+denied instead. Set a spend ceiling per run in Settings.
 
 The app is not sandboxed, because it launches the `claude` binary.
 

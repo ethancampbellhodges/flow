@@ -12,6 +12,27 @@ import FlowCore
 @Observable
 final class ClaudeSession {
 
+    /// What the session may touch.
+    ///
+    /// Drafting and revising a plan never needs to change code, so those stay
+    /// read-only. Only building may edit the project, and only because the user
+    /// asked for a build.
+    enum Access: Equatable {
+        case planning
+        case building
+
+        var allowedTools: String {
+            switch self {
+            case .planning:
+                return "mcp__flow__*,Read,Grep,Glob"
+            case .building:
+                return "mcp__flow__*,Read,Grep,Glob,Edit,Write,NotebookEdit,Bash,TodoWrite"
+            }
+        }
+    }
+
+    private(set) var access: Access = .planning
+
     enum State: Equatable {
         case idle
         case starting
@@ -69,7 +90,8 @@ final class ClaudeSession {
             If you disagree with a comment, say so in its reply and pass keep_open: true instead of \
             changing the plan. Never leave a comment unanswered.
             """
-        send(prompt, planID: plan.id, workingDirectory: plan.project)
+        // Revising rewrites the plan, never the code.
+        send(prompt, planID: plan.id, workingDirectory: plan.project, access: .planning)
     }
 
     /// Asks Claude to write a brand new plan and publish it to Flow. This is
@@ -93,11 +115,52 @@ final class ClaudeSession {
 
             Do not edit any files. This is a plan, not an implementation.
             """
-        send(prompt, planID: nil, workingDirectory: projectPath)
+        send(prompt, planID: nil, workingDirectory: projectPath, access: .planning)
+    }
+
+    /// Builds the plan, in the project it belongs to.
+    ///
+    /// This is the only path that may change the user's files, and it runs only
+    /// when they press Build.
+    func build(plan: Plan) {
+        guard let project = plan.project, FileManager.default.fileExists(atPath: project) else {
+            fail("This plan has no project directory on this machine, so there is nothing to build.")
+            return
+        }
+        let prompt = """
+            Implement plan \(plan.id.uuidString), which is in Flow.
+
+            1. Call get_plan to read it. The slides are the spec, in order.
+            2. Build it in \(project). The files slide says where to start, not where to stop.
+            3. Build and test as you go. Do not say it is done unless it compiles and \
+            the tests pass.
+            4. If part of the plan turns out to be wrong, stop and say so rather than \
+            quietly building something else.
+            5. Where what you built differs from the plan, call revise_plan so the plan \
+            describes the code that now exists.
+
+            Do not commit anything, and do not run git commands that discard work. Leave \
+            the changes in the working tree.
+            """
+        send(prompt, planID: plan.id, workingDirectory: project, access: .building)
     }
 
     /// Sends a message, starting the session first if it is not running.
-    func send(_ prompt: String, planID: UUID?, workingDirectory: String?) {
+    ///
+    /// The access level is fixed when the process starts, so switching between
+    /// planning and building replaces the running session.
+    func send(
+        _ prompt: String,
+        planID: UUID?,
+        workingDirectory: String?,
+        access: Access
+    ) {
+        if process != nil, access != self.access { stop() }
+        self.access = access
+        send(prompt, planID: planID, workingDirectory: workingDirectory)
+    }
+
+    private func send(_ prompt: String, planID: UUID?, workingDirectory: String?) {
         do {
             if process == nil {
                 try start(planID: planID, workingDirectory: workingDirectory)
@@ -185,8 +248,8 @@ final class ClaudeSession {
             "--verbose",
             "--mcp-config", paths.mcpConfig.path,
             "--strict-mcp-config",
-            // Read the real code, write only into Flow's store.
-            "--allowedTools", "mcp__flow__*,Read,Grep,Glob",
+            // Planning reads; building also edits. See `Access`.
+            "--allowedTools", access.allowedTools,
             "--permission-mode", "acceptEdits",
             // Nothing may block waiting for a human. Anything outside
             // --allowedTools is denied instead of prompting.
@@ -293,11 +356,20 @@ final class ClaudeSession {
 
     /// Points Flow's session at the `flow-mcp` binary. Written once, then left
     /// alone so the user can edit it.
+    /// Rewritten every launch rather than written once. It carries this build's
+    /// library path, and a development build must never be handed the stable
+    /// build's config — that would have the server writing plans into the
+    /// library the other app is using.
     private func writeMCPConfigIfNeeded() throws {
-        guard !FileManager.default.fileExists(atPath: paths.mcpConfig.path) else { return }
         guard let binary = settings.resolveFlowMCPBinary() else { throw AgentError.mcpBinaryNotFound }
         let config: [String: Any] = [
-            "mcpServers": ["flow": ["command": binary.path, "args": []]]
+            "mcpServers": [
+                "flow": [
+                    "command": binary.path,
+                    "args": [],
+                    "env": ["FLOW_HOME": paths.root.path],
+                ]
+            ]
         ]
         let data = try JSONSerialization.data(withJSONObject: config, options: [.prettyPrinted])
         try data.write(to: paths.mcpConfig, options: .atomic)

@@ -10,6 +10,8 @@ struct PlanDetailView: View {
     @Environment(PlanLibrary.self) private var library
     @Environment(ClaudeSession.self) private var session
     @State private var copiedPrompt = false
+    @State private var confirmingBuild = false
+    @State private var status: ProjectStatus?
 
     private var openComments: Int { library.openCount(for: plan.id) }
     private var changes: [UUID: SlideChange] { library.changes(in: plan) }
@@ -85,22 +87,47 @@ struct PlanDetailView: View {
               : "Ask Claude to revise this plan from your comments.")
     }
 
-    /// Hands the plan to the user's own terminal session, which can edit code.
-    /// Flow's session deliberately cannot, so implementing happens there.
+    /// Builds the plan in Flow itself. This is the one action that lets Flow
+    /// change the user's files, so it confirms first and says what state the
+    /// working tree is in.
     private var implementButton: some View {
         Button {
-            let prompt = """
-                Read plan \(plan.id.uuidString) from Flow with get_plan, then implement it. \
-                Work through the slides in order. If something in the plan turns out to be \
-                wrong, say so rather than quietly doing something else.
-                """
-            NSPasteboard.general.clearContents()
-            NSPasteboard.general.setString(prompt, forType: .string)
-            copiedPrompt = true
+            status = ProjectStatus.read(at: plan.project ?? "")
+            confirmingBuild = true
         } label: {
-            Label(copiedPrompt ? "Copied" : "Implement…", systemImage: copiedPrompt ? "checkmark" : "hammer")
+            Label("Build", systemImage: "hammer")
         }
-        .help("Copy a prompt that tells Claude Code in your terminal to build this plan")
+        .disabled(plan.project == nil || session.isRunning)
+        .help(plan.project.map { "Let Claude build this plan in \($0)" }
+              ?? "This plan has no project directory")
+        .confirmationDialog(
+            "Build “\(plan.title)”?",
+            isPresented: $confirmingBuild,
+            titleVisibility: .visible
+        ) {
+            Button("Build") { session.build(plan: plan) }
+            Button("Copy Prompt Instead") { copyTerminalPrompt() }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("""
+                Claude will edit files in \(plan.project ?? "—") and run builds and tests there.
+
+                \(status?.summary ?? "")
+                """)
+        }
+    }
+
+    /// The other way to build it: hand the plan to the user's own terminal
+    /// session by id.
+    private func copyTerminalPrompt() {
+        let prompt = """
+            Read plan \(plan.id.uuidString) from Flow with get_plan, then implement it. \
+            Work through the slides in order. If something in the plan turns out to be \
+            wrong, say so rather than quietly doing something else.
+            """
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(prompt, forType: .string)
+        copiedPrompt = true
     }
 
     // MARK: Comments
