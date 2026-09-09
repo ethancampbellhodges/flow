@@ -1,6 +1,7 @@
 import AVFoundation
 import Foundation
 import FlowCore
+import os
 
 /// Speaks slide narration, and synthesises the *next* slide while the current
 /// one plays. That look-ahead is what makes advancing feel instant instead of
@@ -42,9 +43,20 @@ final class Narrator {
     private let kokoro: KokoroSpeechEngine
     private let system = SystemSpeechEngine()
 
-    private var cache: [UUID: SpeechAudio] = [:]
-    private var inFlight: [UUID: Task<SpeechAudio?, Never>] = [:]
+    /// `log show --predicate 'subsystem == "com.flow.Flow"'` says which engine
+    /// is really speaking, which the status line alone cannot prove.
+    private let log = Logger(subsystem: "com.flow.Flow", category: "speech")
+
+    /// Narration is synthesised sentence by sentence, so playback can start on
+    /// the first sentence while the rest is still being made.
+    private var cache: [UUID: [SpeechAudio]] = [:]
+    private var inFlight: [UUID: Task<[SpeechAudio], Never>] = [:]
     private var currentSlideID: UUID?
+
+    /// Held while a presentation is running. Without it macOS App Nap throttles
+    /// Flow whenever its window is not in front, and the first sentence after a
+    /// quiet spell takes ten seconds instead of one.
+    private var activity: NSObjectProtocol?
 
     init(paths: FlowPaths = .default) {
         kokoro = KokoroSpeechEngine(cacheDirectory: paths.models)
@@ -67,23 +79,32 @@ final class Narrator {
             isKokoroReady = true
             activeEngineName = kokoro.name
             status = nil
+            log.notice("Kokoro is ready. Voice \(self.voice, privacy: .public).")
         } catch {
             // Not fatal. The system voice covers it, and the user is told which
             // engine is actually speaking.
             isKokoroReady = false
             activeEngineName = system.name
             status = "Kokoro is unavailable, using the system voice. \(error.localizedDescription)"
+            log.error("Kokoro failed, falling back to the system voice: \(error.localizedDescription, privacy: .public)")
         }
     }
 
     // MARK: Speaking
 
-    /// Speaks one slide and starts synthesising the next.
+    /// Speaks one slide, then synthesises the next.
+    ///
+    /// The next slide is only started once this one is fully synthesised.
+    /// Running both at once makes them share the GPU, and the slide actually
+    /// being spoken then falls behind its own playback.
     func speak(slide: Slide, next: Slide?) {
         guard enabled else { return }
+        beginActivity()
         currentSlideID = slide.id
-        Task { await play(slide: slide) }
-        if let next { prefetch(next) }
+        Task {
+            await play(slide: slide)
+            if let next, currentSlideID == slide.id { prefetch(next) }
+        }
     }
 
     func stop() {
@@ -92,34 +113,106 @@ final class Narrator {
         currentSlideID = nil
     }
 
+    private func beginActivity() {
+        guard activity == nil else { return }
+        activity = ProcessInfo.processInfo.beginActivity(
+            options: [.userInitiated, .latencyCritical],
+            reason: "Synthesising slide narration"
+        )
+    }
+
+    private func endActivity() {
+        guard let activity else { return }
+        ProcessInfo.processInfo.endActivity(activity)
+        self.activity = nil
+    }
+
     func toggle() {
         enabled.toggle()
         if !enabled { stop() }
     }
 
+    /// Speaks a slide, starting as soon as its first sentence is ready rather
+    /// than waiting for the whole thing. On a five second slide this is the
+    /// difference between speaking after about one second and after four.
     private func play(slide: Slide) async {
-        guard let audio = await audio(for: slide) else { return }
-        // The user may have advanced while this was synthesising.
-        guard currentSlideID == slide.id, enabled, let buffer = audio.makeBuffer() else { return }
+        if let chunks = cache[slide.id] {
+            schedule(chunks, for: slide.id)
+            return
+        }
 
+        let sentences = Self.sentences(in: slide.narration)
+        guard !sentences.isEmpty else { return }
+
+        var produced: [SpeechAudio] = []
+        var started = false
+
+        for (index, sentence) in sentences.enumerated() {
+            guard let audio = await synthesize(sentence) else { continue }
+            // The user may have advanced while this sentence was synthesising.
+            guard currentSlideID == slide.id, enabled else { return }
+
+            produced.append(audio)
+            let isLast = index == sentences.count - 1
+            if !started {
+                started = true
+                player.stop()
+                isSpeaking = true
+            }
+            enqueue(audio, slideID: slide.id, isLast: isLast)
+            if index == 0 { player.play() }
+        }
+
+        cache[slide.id] = produced
+    }
+
+    /// Plays chunks that were synthesised earlier, in order.
+    private func schedule(_ chunks: [SpeechAudio], for slideID: UUID) {
+        guard !chunks.isEmpty else { return }
+        player.stop()
+        isSpeaking = true
+        for (index, audio) in chunks.enumerated() {
+            enqueue(audio, slideID: slideID, isLast: index == chunks.count - 1)
+        }
+        player.play()
+    }
+
+    /// Appends one chunk to the player's queue. `AVAudioPlayerNode` plays
+    /// scheduled buffers back to back, so the sentences join seamlessly.
+    private func enqueue(_ audio: SpeechAudio, slideID: UUID, isLast: Bool) {
+        guard let buffer = audio.makeBuffer() else { return }
         do {
             try start(format: buffer.format)
         } catch {
             status = "Could not start audio: \(error.localizedDescription)"
             return
         }
-
-        player.stop()
-        isSpeaking = true
-        let finishedSlide = slide.id
-        player.scheduleBuffer(buffer, at: nil, options: .interrupts) { [weak self] in
+        player.scheduleBuffer(buffer, at: nil) { [weak self] in
+            guard isLast else { return }
             Task { @MainActor in
-                guard let self, self.currentSlideID == finishedSlide else { return }
+                guard let self, self.currentSlideID == slideID else { return }
                 self.isSpeaking = false
                 self.onFinishedSpeaking?()
             }
         }
-        player.play()
+    }
+
+    /// Splits narration into sentences. Short leading sentences are what make
+    /// the first word arrive quickly.
+    static func sentences(in text: String) -> [String] {
+        var out: [String] = []
+        var current = ""
+        for character in text {
+            current.append(character)
+            if character == "." || character == "!" || character == "?" {
+                let trimmed = current.trimmingCharacters(in: .whitespacesAndNewlines)
+                if trimmed.count > 1 { out.append(trimmed) }
+                current = ""
+            }
+        }
+        let tail = current.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !tail.isEmpty { out.append(tail) }
+        return out.isEmpty ? [text] : out
     }
 
     /// The engine must be reconnected when the sample rate changes, which it
@@ -136,47 +229,62 @@ final class Narrator {
 
     // MARK: Synthesis and look-ahead
 
-    private func audio(for slide: Slide) async -> SpeechAudio? {
-        if let cached = cache[slide.id] { return cached }
-        if let running = inFlight[slide.id] { return await running.value }
-        let task = synthesisTask(for: slide)
-        inFlight[slide.id] = task
-        return await task.value
-    }
-
-    private func prefetch(_ slide: Slide) {
-        guard cache[slide.id] == nil, inFlight[slide.id] == nil else { return }
-        inFlight[slide.id] = synthesisTask(for: slide)
-    }
-
-    private func synthesisTask(for slide: Slide) -> Task<SpeechAudio?, Never> {
-        let text = slide.narration
+    /// Synthesises one sentence, falling back to the system voice rather than
+    /// going silent.
+    private func synthesize(_ text: String) async -> SpeechAudio? {
         let useKokoro = choice == .kokoro && isKokoroReady
         let kokoro = self.kokoro
         let system = self.system
+        let log = self.log
 
-        return Task { [weak self] in
-            // Written out rather than with `??`, whose right-hand side is a
-            // non-async autoclosure and cannot contain `await`.
+        // userInitiated matters: at the default priority MLX gets noticeably
+        // less of the GPU while the app is drawing, and synthesis slows to
+        // about real time instead of running comfortably ahead of it.
+        return await Task(priority: .userInitiated) { () -> SpeechAudio? in
+            let started = ContinuousClock.now
             var audio: SpeechAudio?
             if useKokoro {
-                audio = try? await kokoro.synthesize(text)
+                do {
+                    audio = try await kokoro.synthesize(text)
+                } catch {
+                    log.error("Kokoro synthesis failed: \(error.localizedDescription, privacy: .public)")
+                }
             }
             if audio == nil {
-                // Fall back rather than go silent if synthesis fails.
                 audio = try? await system.synthesize(text)
             }
-            await MainActor.run {
-                self?.inFlight[slide.id] = nil
-                if let audio { self?.cache[slide.id] = audio }
+            if let audio {
+                let took = started.duration(to: .now)
+                let millis = took.components.seconds * 1000
+                    + Int64(took.components.attoseconds / 1_000_000_000_000_000)
+                let seconds = Double(audio.samples.count) / audio.sampleRate
+                log.info("\(useKokoro ? "Kokoro" : "System", privacy: .public): \(seconds, format: .fixed(precision: 1))s of audio in \(millis)ms")
             }
             return audio
+        }.value
+    }
+
+    /// Synthesises the next slide in the background, so advancing to it starts
+    /// speaking at once.
+    private func prefetch(_ slide: Slide) {
+        guard cache[slide.id] == nil, inFlight[slide.id] == nil else { return }
+        inFlight[slide.id] = Task { [weak self] in
+            guard let self else { return [] }
+            var chunks: [SpeechAudio] = []
+            for sentence in Self.sentences(in: slide.narration) {
+                guard let audio = await self.synthesize(sentence) else { continue }
+                chunks.append(audio)
+            }
+            self.inFlight[slide.id] = nil
+            if !chunks.isEmpty { self.cache[slide.id] = chunks }
+            return chunks
         }
     }
 
     /// Dropped when a plan closes, so a long presentation does not hold every
     /// slide's audio for the rest of the session.
     func clearCache() {
+        endActivity()
         cache.removeAll()
         inFlight.values.forEach { $0.cancel() }
         inFlight.removeAll()

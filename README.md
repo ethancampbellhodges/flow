@@ -114,8 +114,20 @@ Until it is ready — and on any synthesis failure — Flow speaks with the macO
 system voice instead, and Settings says which engine is actually talking. The
 app is never silent.
 
-Flow synthesises the *next* slide's narration while the current one plays, so
-advancing does not pause.
+Narration is synthesised sentence by sentence and played as it arrives, and the
+*next* slide is synthesised once the current one is done, so advancing does not
+pause. Measured on an M-series Mac, release build:
+
+| | |
+| --- | --- |
+| Warm synthesis | ~3x faster than real time (5.3 s of speech in ~1.6 s) |
+| First sentence of a session | 4–7 s, mostly Metal kernel compilation |
+
+The pipeline is warmed with a throwaway sentence at launch, and Flow holds a
+`beginActivity` assertion while speaking so App Nap does not throttle it in the
+background. Two things matter for staying ahead of playback: the current slide
+never shares the GPU with the next slide's prefetch, and synthesis runs at
+`userInitiated` priority.
 
 The CoreML/Neural Engine backend is not used: `VoiceDownloader` only publishes
 MLX weights, and CoreML needs a segmented model you would have to convert

@@ -46,7 +46,7 @@ actor KokoroSpeechEngine: SpeechEngine {
 
         // The downloader blocks its thread with a semaphore, so it must not run
         // on the cooperative pool's shared work.
-        let (configURL, weightsDirectory, voicesDirectory) = try await Task.detached(priority: .userInitiated) {
+        let (configURL, weightsURL, voicesDirectory) = try await Task.detached(priority: .userInitiated) {
             let downloader = VoiceDownloader(cacheDirectory: cacheDirectory)
             progress("Downloading the voice model")
             let configURL = try await downloader.downloadConfig()
@@ -54,14 +54,33 @@ actor KokoroSpeechEngine: SpeechEngine {
             let weightsURL = try await downloader.downloadMLXWeights()
             progress("Downloading the \(voice) voice")
             let voicesDirectory = try await downloader.voicesDirectory(for: [voice])
-            return (configURL, weightsURL.deletingLastPathComponent(), voicesDirectory)
+            return (configURL, weightsURL, voicesDirectory)
         }.value
 
+        // The downloader already returns the exact file. Do not rebuild the
+        // path from a directory — that is how it ended up looking one level
+        // too high and silently falling back to the system voice.
         progress("Warming up")
-        let manifest = ConvertedWeightsManifest(directory: weightsDirectory.deletingLastPathComponent())
-        let model = try KModel(configURL: configURL, weightsURL: manifest.modelURL)
+        let model = try KModel(configURL: configURL, weightsURL: weightsURL)
         let voices = VoiceLoader(baseDirectory: voicesDirectory, enableDownload: true)
-        pipeline = KPipeline(model: model, voices: voices, langCode: "en-us")
+        let pipeline = KPipeline(model: model, voices: voices, langCode: "en-us")
+
+        // Synthesise a throwaway phrase before anyone asks for one. Loading the
+        // weights is not enough: the first real call otherwise pays for
+        // compiling the Metal kernels, which turned a two second job into
+        // nearly thirty. After this, synthesis runs several times faster than
+        // real time.
+        //
+        // The phrase is a full sentence on purpose. A short one like "Ready."
+        // leaves the shapes a real sentence needs uncompiled, and the first
+        // slide still stalls.
+        _ = try? pipeline.synthesize(
+            text: "This is a warm up sentence, long enough to be a realistic first slide.",
+            voice: voice,
+            speed: speed
+        )
+
+        self.pipeline = pipeline
     }
 
     // MARK: Synthesis
