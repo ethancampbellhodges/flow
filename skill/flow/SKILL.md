@@ -15,6 +15,7 @@ revise them from those comments.
 - The user says "show me", "present that", "read me the plan", "slides".
 - The user says they left comments, notes, or feedback on a plan.
 - The user asks about an earlier plan. Call `list_plans`, then `get_plan`.
+- The user asks you to build a plan they made in Flow. See "Implementing a plan".
 
 ## Publishing a plan
 
@@ -115,6 +116,24 @@ When the user says they left comments, or Flow sends you a revision request:
   work out what it should mean now, and address it explicitly. Do not ignore it.
 - `revise_plan` warns you when a revision orphans a comment. Act on that warning
   in the same turn.
+
+## Implementing a plan
+
+Flow can hand you a plan to build. The prompt looks like "Read plan `<id>` from
+Flow with get_plan, then implement it."
+
+1. **`get_plan`** with that id. The slides are the spec, in order.
+2. Work through them in order. The `files` slide names the paths the plan
+   expects to change; treat it as a starting point, not a limit.
+3. **If the plan turns out to be wrong, say so.** Do not quietly build something
+   else. Explain what does not hold, and offer to revise the plan.
+4. When the plan changes during implementation — a step turns out to be
+   unnecessary, or a new one is needed — call `revise_plan` so the plan matches
+   what was actually built. A plan that no longer describes the code is worse
+   than no plan.
+
+Flow's own Claude session cannot edit files; only the user's terminal session
+can. So a plan is written in Flow and built in the terminal.
 
 ## Tools
 

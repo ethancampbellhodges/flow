@@ -72,8 +72,32 @@ final class ClaudeSession {
         send(prompt, planID: plan.id, workingDirectory: plan.project)
     }
 
+    /// Asks Claude to write a brand new plan and publish it to Flow. This is
+    /// how Flow is used to plan changes to itself: describe the change, and the
+    /// plan appears in the library.
+    func createPlan(request: String, projectPath: String) {
+        let prompt = """
+            Write a plan for this, and present it in Flow.
+
+            \(request)
+
+            The project is at \(projectPath). Read whatever you need there first —             the plan should name real files and fit how the code actually works,             not describe it in the abstract.
+
+            Then call present_plan with project set to \(projectPath). Author it for             someone watching and listening:
+
+            - One idea per slide, starting with a title slide.
+            - Three to six bullets on a bullets slide, never more.
+            - A diagram slide with Mermaid for how the pieces fit together.
+            - A files slide naming the paths you would change.
+            - notes on every slide, written as spoken prose, since they are read aloud.
+
+            Do not edit any files. This is a plan, not an implementation.
+            """
+        send(prompt, planID: nil, workingDirectory: projectPath)
+    }
+
     /// Sends a message, starting the session first if it is not running.
-    func send(_ prompt: String, planID: UUID, workingDirectory: String?) {
+    func send(_ prompt: String, planID: UUID?, workingDirectory: String?) {
         do {
             if process == nil {
                 try start(planID: planID, workingDirectory: workingDirectory)
@@ -94,7 +118,7 @@ final class ClaudeSession {
 
     // MARK: Process
 
-    private func start(planID: UUID, workingDirectory: String?) throws {
+    private func start(planID: UUID?, workingDirectory: String?) throws {
         state = .starting
         transcript.removeAll()
         deniedTools.removeAll()
@@ -152,7 +176,7 @@ final class ClaudeSession {
         self.stdin = input.fileHandleForWriting
     }
 
-    private func arguments(planID: UUID, workingDirectory: String?) -> [String] {
+    private func arguments(planID: UUID?, workingDirectory: String?) -> [String] {
         var arguments = [
             "--print",
             "--input-format", "stream-json",
@@ -256,8 +280,9 @@ final class ClaudeSession {
     }
     private var currentPlanID: UUID?
 
-    private func storedSessionID(for planID: UUID) -> String? {
+    private func storedSessionID(for planID: UUID?) -> String? {
         currentPlanID = planID
+        guard let planID else { return nil }
         guard let folder = paths.folder(for: planID),
               let data = try? Data(contentsOf: folder.sessionFile),
               let stored = try? FlowJSON.decoder.decode(StoredSession.self, from: data) else { return nil }

@@ -1,5 +1,6 @@
 import SwiftUI
 import FlowCore
+import AppKit
 
 struct PlanDetailView: View {
 
@@ -8,6 +9,7 @@ struct PlanDetailView: View {
 
     @Environment(PlanLibrary.self) private var library
     @Environment(ClaudeSession.self) private var session
+    @State private var copiedPrompt = false
 
     private var openComments: Int { library.openCount(for: plan.id) }
     private var changes: [UUID: SlideChange] { library.changes(in: plan) }
@@ -60,6 +62,7 @@ struct PlanDetailView: View {
                 Button("Present", systemImage: "play.fill", action: onPresent)
                     .buttonStyle(.borderedProminent)
                 reviseButton
+                implementButton
             }
             .padding(.top, 4)
         }
@@ -80,6 +83,24 @@ struct PlanDetailView: View {
         .help(openComments == 0
               ? "Add a comment to a slide first."
               : "Ask Claude to revise this plan from your comments.")
+    }
+
+    /// Hands the plan to the user's own terminal session, which can edit code.
+    /// Flow's session deliberately cannot, so implementing happens there.
+    private var implementButton: some View {
+        Button {
+            let prompt = """
+                Read plan \(plan.id.uuidString) from Flow with get_plan, then implement it. \
+                Work through the slides in order. If something in the plan turns out to be \
+                wrong, say so rather than quietly doing something else.
+                """
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString(prompt, forType: .string)
+            copiedPrompt = true
+        } label: {
+            Label(copiedPrompt ? "Copied" : "Implement…", systemImage: copiedPrompt ? "checkmark" : "hammer")
+        }
+        .help("Copy a prompt that tells Claude Code in your terminal to build this plan")
     }
 
     // MARK: Comments

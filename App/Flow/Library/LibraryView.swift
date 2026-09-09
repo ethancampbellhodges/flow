@@ -8,6 +8,7 @@ struct LibraryView: View {
     @Environment(PlanLibrary.self) private var library
     @State private var selection: UUID?
     @State private var search = ""
+    @State private var creating = false
 
     var body: some View {
         NavigationSplitView {
@@ -22,6 +23,19 @@ struct LibraryView: View {
             }
         }
         .searchable(text: $search, placement: .sidebar, prompt: "Search plans")
+        .toolbar {
+            ToolbarItem(placement: .navigation) {
+                Button("New Plan", systemImage: "plus") { creating = true }
+                    .help("Ask Claude for a new plan (⌘N)")
+            }
+        }
+        .sheet(isPresented: $creating) { NewPlanView() }
+        // ⌘N from anywhere in the library.
+        .background {
+            Button("") { creating = true }
+                .keyboardShortcut("n", modifiers: .command)
+                .opacity(0)
+        }
     }
 
     private var sidebar: some View {
@@ -98,7 +112,7 @@ struct EmptyLibraryView: View {
             if hasPlans {
                 Text("Pick a plan from the sidebar.")
             } else {
-                Text("Ask Claude Code to present a plan. It appears here on its own.")
+                Text("Press New Plan, or ask Claude Code to present one. Either way it appears here.")
             }
         }
     }
