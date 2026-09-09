@@ -94,14 +94,20 @@ public final class PlanWatcher: @unchecked Sendable {
         }
     }
 
+    /// Everything about a plan now lives in one folder, so the file name says
+    /// what changed.
     func classify(_ changed: Set<String>) -> [Change] {
         var changes: [Change] = []
         let signal = paths.presentSignal.path
         if changed.contains(where: { $0 == signal }) { changes.append(.presentRequested) }
-        if changed.contains(where: { $0.hasPrefix(paths.plans.path) || $0.hasPrefix(paths.versions.path) }) {
+
+        let inPlans = changed.filter { $0.hasPrefix(paths.plans.path) }
+        if inPlans.contains(where: { ($0 as NSString).lastPathComponent == "comments.json" }) {
+            changes.append(.comments)
+        }
+        if inPlans.contains(where: { ($0 as NSString).lastPathComponent != "comments.json" }) {
             changes.append(.plans)
         }
-        if changed.contains(where: { $0.hasPrefix(paths.comments.path) }) { changes.append(.comments) }
         return changes
     }
 }

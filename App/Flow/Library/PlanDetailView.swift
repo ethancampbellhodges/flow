@@ -1,0 +1,229 @@
+import SwiftUI
+import FlowCore
+
+struct PlanDetailView: View {
+
+    let plan: Plan
+    let onPresent: () -> Void
+
+    @Environment(PlanLibrary.self) private var library
+    @Environment(ClaudeSession.self) private var session
+
+    private var openComments: Int { library.openCount(for: plan.id) }
+    private var changes: [UUID: SlideChange] { library.changes(in: plan) }
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 20) {
+                header
+                if session.isRunning || session.state != .idle {
+                    AgentActivityView()
+                }
+                commentsSection
+                slidesSection
+                Divider()
+                HistoryView(planID: plan.id)
+            }
+            .padding(24)
+            .frame(maxWidth: 900, alignment: .leading)
+        }
+        .frame(maxWidth: .infinity)
+        .navigationTitle(plan.title)
+        .toolbar {
+            ToolbarItem(placement: .primaryAction) {
+                Button("Present", systemImage: "play.fill", action: onPresent)
+            }
+        }
+    }
+
+    // MARK: Header
+
+    private var header: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text(plan.title).font(.largeTitle.weight(.semibold))
+            if let summary = plan.summary {
+                Text(summary).font(.title3).foregroundStyle(.secondary)
+            }
+            HStack(spacing: 8) {
+                Label("\(plan.slides.count) slides", systemImage: "rectangle.stack")
+                if plan.version > 1 {
+                    Label("Version \(plan.version)", systemImage: "clock.arrow.circlepath")
+                }
+                if let project = plan.project {
+                    Label((project as NSString).lastPathComponent, systemImage: "folder")
+                }
+            }
+            .font(.caption)
+            .foregroundStyle(.secondary)
+
+            HStack {
+                Button("Present", systemImage: "play.fill", action: onPresent)
+                    .buttonStyle(.borderedProminent)
+                reviseButton
+            }
+            .padding(.top, 4)
+        }
+    }
+
+    /// Sends the user's comments into Flow's own Claude session. No clipboard,
+    /// no switching to the terminal.
+    private var reviseButton: some View {
+        Button {
+            session.revise(plan: plan, openComments: openComments)
+        } label: {
+            Label(
+                openComments > 0 ? "Revise with \(openComments) comment\(openComments == 1 ? "" : "s")" : "Revise",
+                systemImage: "arrow.triangle.2.circlepath"
+            )
+        }
+        .disabled(openComments == 0 || session.isRunning)
+        .help(openComments == 0
+              ? "Add a comment to a slide first."
+              : "Ask Claude to revise this plan from your comments.")
+    }
+
+    // MARK: Comments
+
+    @ViewBuilder
+    private var commentsSection: some View {
+        let comments = library.comments(for: plan.id).filter { $0.status != .resolved }
+        if !comments.isEmpty {
+            VStack(alignment: .leading, spacing: 10) {
+                Text("Comments").font(.headline)
+                ForEach(comments) { comment in
+                    CommentCard(comment: comment)
+                }
+            }
+        }
+    }
+
+    // MARK: Slides
+
+    private var slidesSection: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("Slides").font(.headline)
+            ForEach(Array(plan.slides.enumerated()), id: \.element.id) { index, slide in
+                HStack(alignment: .top, spacing: 12) {
+                    Text("\(index + 1)")
+                        .font(.callout.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                        .frame(width: 22, alignment: .trailing)
+                    VStack(alignment: .leading, spacing: 3) {
+                        HStack(spacing: 6) {
+                            Text(slide.title).font(.body.weight(.medium))
+                            ChangeBadge(change: changes[slide.id])
+                        }
+                        Text(slide.kind.rawValue)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    let count = library.comments(forSlide: slide.id, in: plan.id).count
+                    if count > 0 {
+                        Label("\(count)", systemImage: "bubble.left")
+                            .font(.caption)
+                            .foregroundStyle(.orange)
+                    }
+                }
+                .padding(.vertical, 4)
+            }
+        }
+    }
+}
+
+/// Says what a revision did to a slide, so the user does not have to re-read
+/// the whole plan.
+struct ChangeBadge: View {
+    let change: SlideChange?
+
+    var body: some View {
+        switch change {
+        case .new:
+            badge("New", .green)
+        case .changed:
+            badge("Changed", .orange)
+        case .unchanged, .none:
+            EmptyView()
+        }
+    }
+
+    private func badge(_ text: String, _ color: Color) -> some View {
+        Text(text)
+            .font(.caption2.weight(.semibold))
+            .padding(.horizontal, 6)
+            .padding(.vertical, 2)
+            .background(color.opacity(0.18), in: Capsule())
+            .foregroundStyle(color)
+    }
+}
+
+struct CommentCard: View {
+    let comment: Comment
+    @Environment(PlanLibrary.self) private var library
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 6) {
+                StatusChip(status: comment.status)
+                Text("\(comment.slideTitle) · \(comment.anchor.describedLocation)")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                Spacer()
+            }
+            if let quote = comment.anchor.quote {
+                Text("“\(quote)”")
+                    .font(.callout.italic())
+                    .foregroundStyle(.secondary)
+                    .lineLimit(2)
+            }
+            Text(comment.text).font(.body)
+
+            if let reply = comment.reply {
+                HStack(alignment: .top, spacing: 6) {
+                    Image(systemName: "arrow.turn.down.right").foregroundStyle(.secondary)
+                    Text(reply).font(.callout).foregroundStyle(.secondary)
+                }
+                HStack {
+                    Button("Reopen") { library.reopen(comment) }
+                    Button("Looks good") { library.resolve(comment) }
+                }
+                .buttonStyle(.link)
+                .font(.caption)
+            }
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(.quaternary.opacity(0.4), in: RoundedRectangle(cornerRadius: 8))
+    }
+}
+
+struct StatusChip: View {
+    let status: CommentStatus
+
+    var body: some View {
+        Text(label)
+            .font(.caption2.weight(.semibold))
+            .padding(.horizontal, 6)
+            .padding(.vertical, 2)
+            .background(color.opacity(0.18), in: Capsule())
+            .foregroundStyle(color)
+    }
+
+    private var label: String {
+        switch status {
+        case .open: return "Open"
+        case .addressed: return "Answered"
+        case .resolved: return "Done"
+        case .orphaned: return "Text gone"
+        }
+    }
+
+    private var color: Color {
+        switch status {
+        case .open: return .orange
+        case .addressed: return .blue
+        case .resolved: return .green
+        case .orphaned: return .red
+        }
+    }
+}

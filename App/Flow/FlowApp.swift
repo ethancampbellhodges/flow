@@ -1,0 +1,85 @@
+import SwiftUI
+import FlowCore
+
+@main
+struct FlowApp: App {
+
+    @State private var library = PlanLibrary()
+    @State private var narrator = Narrator()
+    @State private var session = ClaudeSession()
+    @State private var settings = AgentSettings.shared
+
+    var body: some Scene {
+        WindowGroup {
+            RootView()
+                .environment(library)
+                .environment(narrator)
+                .environment(session)
+                .environment(settings)
+                .task {
+                    // The app is usable on the system voice while this runs.
+                    await narrator.prepareKokoro()
+                }
+        }
+        .defaultSize(width: 1180, height: 760)
+        .commands { PresenterCommands() }
+
+        Settings {
+            SettingsView()
+                .environment(narrator)
+                .environment(settings)
+        }
+    }
+}
+
+/// Menu items that mirror the presenter's keyboard shortcuts, so every action
+/// is discoverable and reachable without a pointer.
+struct PresenterCommands: Commands {
+    var body: some Commands {
+        CommandMenu("Present") {
+            Button("Next") {}.keyboardShortcut(.rightArrow, modifiers: [])
+            Button("Previous") {}.keyboardShortcut(.leftArrow, modifiers: [])
+            Divider()
+            Button("Add Comment") {}.keyboardShortcut("m", modifiers: [.command, .shift])
+            Button("Show Comments") {}.keyboardShortcut("c", modifiers: [.command, .shift])
+        }
+    }
+}
+
+struct RootView: View {
+    @Environment(PlanLibrary.self) private var library
+    @Environment(Narrator.self) private var narrator
+
+    @State private var presenting: Plan?
+
+    var body: some View {
+        LibraryView(onPresent: { presenting = $0 })
+            .fullScreenPresenter(plan: $presenting)
+            // `present_plan` asked for a plan to open.
+            .onChange(of: library.planToPresent) { _, plan in
+                guard let plan else { return }
+                presenting = plan
+                library.planToPresent = nil
+            }
+            .onChange(of: presenting) { _, plan in
+                if plan == nil {
+                    narrator.stop()
+                    narrator.clearCache()
+                }
+            }
+    }
+}
+
+private extension View {
+    /// The presenter takes the whole window rather than a sheet, so a slide is
+    /// not boxed inside a smaller card.
+    func fullScreenPresenter(plan: Binding<Plan?>) -> some View {
+        overlay {
+            if let value = plan.wrappedValue {
+                PresenterView(plan: value, onClose: { plan.wrappedValue = nil })
+                    .transition(.opacity)
+            }
+        }
+        .animation(.easeInOut(duration: 0.2), value: plan.wrappedValue)
+    }
+}

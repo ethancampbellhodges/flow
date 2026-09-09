@@ -165,10 +165,13 @@ import Testing
 
     @Test func recordsRepliesAndReportsUnknownIDs() throws {
         try withTemporaryFlowHome { paths in
+            let plans = PlanStore(paths: paths)
             let comments = CommentStore(paths: paths)
-            let planID = UUID()
+            let plan = makePlan()
+            try plans.create(plan)
+            let planID = plan.id
             let comment = Comment(
-                planID: planID, planVersion: 1, slideID: UUID(),
+                planID: planID, planVersion: 1, slideID: plan.slides[1].id,
                 slideTitle: "Steps", anchor: .slide, text: "note"
             )
             try comments.add(comment)

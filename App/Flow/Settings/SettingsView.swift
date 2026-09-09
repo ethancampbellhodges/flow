@@ -1,0 +1,150 @@
+import SwiftUI
+
+struct SettingsView: View {
+    var body: some View {
+        TabView {
+            SpeechSettings().tabItem { Label("Speech", systemImage: "speaker.wave.2") }
+            PresentationSettings().tabItem { Label("Presentation", systemImage: "rectangle.on.rectangle") }
+            ClaudeSettings().tabItem { Label("Claude", systemImage: "sparkles") }
+        }
+        .frame(width: 480)
+    }
+}
+
+struct SpeechSettings: View {
+    @Environment(Narrator.self) private var narrator
+
+    var body: some View {
+        @Bindable var narrator = narrator
+        Form {
+            Section {
+                Picker("Engine", selection: $narrator.choice) {
+                    ForEach(Narrator.EngineChoice.allCases, id: \.self) { choice in
+                        Text(choice.label).tag(choice)
+                    }
+                }
+                LabeledContent("Speaking now", value: narrator.activeEngineName)
+            } footer: {
+                // Say plainly which engine is live, rather than implying Kokoro
+                // when the fallback is doing the work.
+                if narrator.choice == .kokoro && !narrator.isKokoroReady {
+                    Text("Kokoro is not ready yet. The system voice speaks until it is.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
+
+            Section("Kokoro") {
+                Picker("Voice", selection: $narrator.voice) {
+                    ForEach(KokoroSpeechEngine.availableVoices, id: \.self) { voice in
+                        Text(voice).tag(voice)
+                    }
+                }
+                .disabled(narrator.choice != .kokoro)
+
+                HStack {
+                    Text("Speed")
+                    Slider(value: $narrator.speed, in: 0.6...1.6, step: 0.05)
+                    Text(narrator.speed, format: .number.precision(.fractionLength(2)))
+                        .monospacedDigit()
+                        .frame(width: 44)
+                }
+
+                if let status = narrator.status {
+                    Text(status).font(.caption).foregroundStyle(.secondary)
+                }
+                Button("Download and warm up") {
+                    Task { await narrator.prepareKokoro() }
+                }
+                .disabled(narrator.isKokoroReady)
+            }
+        }
+        .formStyle(.grouped)
+        .onChange(of: narrator.voice) { Task { await narrator.applyVoiceSettings() } }
+        .onChange(of: narrator.speed) { Task { await narrator.applyVoiceSettings() } }
+    }
+}
+
+struct PresentationSettings: View {
+    @AppStorage("presenter.baseFontSize") private var baseFontSize: Double = 34
+
+    var body: some View {
+        Form {
+            Section("Text size") {
+                HStack {
+                    Image(systemName: "textformat.size.smaller")
+                    Slider(value: $baseFontSize, in: 22...56, step: 2)
+                    Image(systemName: "textformat.size.larger")
+                }
+                Text("Sample slide text")
+                    .font(.system(size: baseFontSize * 0.62))
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .formStyle(.grouped)
+    }
+}
+
+struct ClaudeSettings: View {
+    @Environment(AgentSettings.self) private var settings
+
+    var body: some View {
+        @Bindable var settings = settings
+        Form {
+            Section {
+                Picker("Model", selection: $settings.model) {
+                    Text("Opus").tag("opus")
+                    Text("Sonnet").tag("sonnet")
+                    Text("Haiku").tag("haiku")
+                }
+            }
+
+            Section("Binaries") {
+                // A GUI app has almost no PATH, so discovery can fail and the
+                // user needs a way to fix it.
+                LabeledContent("claude") {
+                    Text(settings.resolveClaudeBinary()?.path ?? "Not found")
+                        .foregroundStyle(settings.resolveClaudeBinary() == nil ? .red : .secondary)
+                        .font(.caption)
+                        .textSelection(.enabled)
+                }
+                TextField("Override path", text: $settings.claudeBinaryOverride)
+
+                LabeledContent("flow-mcp") {
+                    Text(settings.resolveFlowMCPBinary()?.path ?? "Not found")
+                        .foregroundStyle(settings.resolveFlowMCPBinary() == nil ? .red : .secondary)
+                        .font(.caption)
+                        .textSelection(.enabled)
+                }
+                TextField("Override path", text: $settings.flowMCPBinaryOverride)
+            }
+
+            Section {
+                Toggle("Limit spend per revision", isOn: Binding(
+                    get: { settings.maximumSpendUSD != nil },
+                    set: { settings.maximumSpendUSD = $0 ? 1.0 : nil }
+                ))
+                if let budget = settings.maximumSpendUSD {
+                    HStack {
+                        Text("Maximum")
+                        Slider(
+                            value: Binding(
+                                get: { budget },
+                                set: { settings.maximumSpendUSD = $0 }
+                            ),
+                            in: 0.25...10, step: 0.25
+                        )
+                        Text(budget, format: .currency(code: "USD"))
+                            .monospacedDigit()
+                            .frame(width: 60)
+                    }
+                }
+            } footer: {
+                Text("Flow's Claude session can read your project and write only to Flow's plans. It cannot edit your code.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .formStyle(.grouped)
+    }
+}

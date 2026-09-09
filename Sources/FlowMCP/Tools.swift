@@ -232,12 +232,12 @@ enum FlowTools {
             tags: args["tags"]?.arrayValue?.compactMap(\.stringValue) ?? [],
             slides: slides
         )
-        let url = try planStore.create(plan)
+        let folder = try planStore.create(plan)
         try planStore.signalPresent(id: plan.id)
         return .init(content: [say("""
             Presenting "\(plan.title)" in Flow — \(plan.slides.count) slides.
             plan_id: \(plan.id.uuidString)
-            file: \(url.path)
+            folder: \(folder.url.path)
 
             Tell the user they can pin comments to any bullet or diagram node, then press \
             Revise in Flow to send them back to you.

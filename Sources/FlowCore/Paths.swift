@@ -1,11 +1,49 @@
 import Foundation
 
-/// Every location Flow reads or writes. The app and `flow-mcp` are separate
-/// processes, so this is the only thing that keeps them pointed at the same
-/// files.
+/// One folder per plan, holding everything about that plan: the current
+/// version, every earlier version, the comments, the revision history, and the
+/// Claude session id. A plan is self-contained, so it can be copied, backed up,
+/// zipped or moved on its own.
 ///
-/// The root is a value, not a global, so tests (and a second library on disk)
-/// can point at a different directory without racing each other.
+///     ~/Library/Application Support/Flow/plans/
+///       2026-09-09-074521-add-the-review-loop-f6a33dff/
+///         plan.json          the current version
+///         plan.md            the same thing, readable in Finder
+///         comments.json
+///         session.json       which Claude session revises this plan
+///         history.jsonl      append-only: everything that ever happened
+///         versions/
+///           v1.json
+///           v2.json
+public struct PlanFolder: Sendable, Hashable {
+
+    public let url: URL
+
+    public init(url: URL) {
+        self.url = url
+    }
+
+    public var planFile: URL { url.appendingPathComponent("plan.json") }
+    public var markdownFile: URL { url.appendingPathComponent("plan.md") }
+    public var commentsFile: URL { url.appendingPathComponent("comments.json") }
+    public var sessionFile: URL { url.appendingPathComponent("session.json") }
+    public var historyFile: URL { url.appendingPathComponent("history.jsonl") }
+    public var versionsDirectory: URL { url.appendingPathComponent("versions", isDirectory: true) }
+
+    public func versionFile(_ version: Int) -> URL {
+        versionsDirectory.appendingPathComponent("v\(version).json")
+    }
+
+    public func create() throws {
+        try FileManager.default.createDirectory(at: versionsDirectory, withIntermediateDirectories: true)
+    }
+
+    public var exists: Bool {
+        FileManager.default.fileExists(atPath: planFile.path)
+    }
+}
+
+/// Where Flow keeps everything.
 public struct FlowPaths: Sendable, Hashable {
 
     public let root: URL
@@ -23,10 +61,8 @@ public struct FlowPaths: Sendable, Hashable {
         return FlowPaths(root: support.appendingPathComponent("Flow", isDirectory: true))
     }()
 
+    /// Holds one folder per plan.
     public var plans: URL { root.appendingPathComponent("plans", isDirectory: true) }
-    public var versions: URL { root.appendingPathComponent("versions", isDirectory: true) }
-    public var comments: URL { root.appendingPathComponent("comments", isDirectory: true) }
-    public var sessions: URL { root.appendingPathComponent("sessions", isDirectory: true) }
     public var models: URL { root.appendingPathComponent("models", isDirectory: true) }
 
     /// `present_plan` writes here. The app treats a change as "open this now".
@@ -35,23 +71,63 @@ public struct FlowPaths: Sendable, Hashable {
     /// MCP config the app hands to its own embedded Claude session.
     public var mcpConfig: URL { root.appendingPathComponent("flow-mcp.json") }
 
-    public func versionsDirectory(for planID: UUID) -> URL {
-        versions.appendingPathComponent(planID.uuidString, isDirectory: true)
+    /// Every plan folder on disk, unordered.
+    public func planFolders() -> [PlanFolder] {
+        let contents = (try? FileManager.default.contentsOfDirectory(
+            at: plans,
+            includingPropertiesForKeys: [.isDirectoryKey]
+        )) ?? []
+        return contents
+            .filter { (try? $0.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true }
+            .map(PlanFolder.init(url:))
+            .filter(\.exists)
     }
 
-    public func commentsFile(for planID: UUID) -> URL {
-        comments.appendingPathComponent("\(planID.uuidString).json")
+    /// Finds a plan's folder by the id in its name, so renaming the readable
+    /// part of the folder cannot lose the plan.
+    public func folder(for id: UUID) -> PlanFolder? {
+        let marker = Self.idMarker(id)
+        return planFolders().first { $0.url.lastPathComponent.hasSuffix(marker) }
     }
 
-    public func sessionFile(for planID: UUID) -> URL {
-        sessions.appendingPathComponent("\(planID.uuidString).json")
+    /// Names a new folder: sortable date, readable title, then the id.
+    public func newFolder(for plan: Plan) -> PlanFolder {
+        let formatter = DateFormatter()
+        formatter.dateFormat = "yyyy-MM-dd-HHmmss"
+        formatter.timeZone = .current
+        let name = formatter.string(from: plan.createdAt) + "-" + Self.slug(plan.title) + Self.idMarker(plan.id)
+        return PlanFolder(url: plans.appendingPathComponent(name, isDirectory: true))
     }
 
-    /// Creates every directory Flow needs. Safe to call repeatedly.
     public func createDirectories() throws {
-        for directory in [root, plans, versions, comments, sessions, models] {
+        for directory in [root, plans, models] {
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         }
+    }
+
+    // MARK: Naming
+
+    static func idMarker(_ id: UUID) -> String {
+        "-" + id.uuidString.prefix(8).lowercased()
+    }
+
+    /// Lowercase, hyphenated, ASCII only, trimmed to a sane length.
+    static func slug(_ text: String) -> String {
+        let folded = text.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: .current)
+        var pieces: [String] = []
+        var current = ""
+        for character in folded {
+            if character.isLetter || character.isNumber, character.isASCII {
+                current.append(Character(character.lowercased()))
+            } else if !current.isEmpty {
+                pieces.append(current)
+                current = ""
+            }
+        }
+        if !current.isEmpty { pieces.append(current) }
+        let joined = pieces.joined(separator: "-")
+        if joined.isEmpty { return "plan" }
+        return String(joined.prefix(60))
     }
 }
 
@@ -61,34 +137,37 @@ public enum FlowJSON {
 
     /// Fractional seconds are kept on purpose. Plans sort by `updatedAt`, and
     /// two writes inside the same second must still order correctly.
-    /// Each coder gets its own formatter, so nothing is shared across threads.
-    private static func makeDateFormatter() -> ISO8601DateFormatter {
-        let formatter = ISO8601DateFormatter()
-        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        return formatter
-    }
+    ///
+    /// `ISO8601FormatStyle` is used rather than `ISO8601DateFormatter` because
+    /// it is `Sendable`, and these coders are captured by `@Sendable` closures.
+    private static let precise = Date.ISO8601FormatStyle(includingFractionalSeconds: true)
+    private static let plain = Date.ISO8601FormatStyle()
 
     public static var encoder: JSONEncoder {
-        let formatter = makeDateFormatter()
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         encoder.dateEncodingStrategy = .custom { date, encoder in
             var container = encoder.singleValueContainer()
-            try container.encode(formatter.string(from: date))
+            try container.encode(precise.format(date))
         }
         return encoder
     }
 
+    /// One line per record, for the history log.
+    public static var lineEncoder: JSONEncoder {
+        let encoder = Self.encoder
+        encoder.outputFormatting = [.sortedKeys]
+        return encoder
+    }
+
     public static var decoder: JSONDecoder {
-        let formatter = makeDateFormatter()
-        let plain = ISO8601DateFormatter()
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .custom { decoder in
             let container = try decoder.singleValueContainer()
             let text = try container.decode(String.self)
-            if let date = formatter.date(from: text) { return date }
+            if let date = try? precise.parse(text) { return date }
             // Accept a plain ISO-8601 stamp too, so a file edited by hand still loads.
-            if let date = plain.date(from: text) { return date }
+            if let date = try? plain.parse(text) { return date }
             throw DecodingError.dataCorruptedError(
                 in: container,
                 debugDescription: "Not an ISO-8601 date: \(text)"
@@ -100,7 +179,10 @@ public enum FlowJSON {
     /// Writes to a temporary file in the same directory, then swaps it in, so a
     /// reader never sees a half-written plan.
     public static func writeAtomically<T: Encodable>(_ value: T, to url: URL) throws {
-        let data = try encoder.encode(value)
+        try write(encoder.encode(value), to: url)
+    }
+
+    public static func write(_ data: Data, to url: URL) throws {
         let directory = url.deletingLastPathComponent()
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         let temporary = directory.appendingPathComponent(".\(UUID().uuidString).tmp")

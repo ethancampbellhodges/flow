@@ -1,0 +1,40 @@
+name: Flow
+options:
+  bundleIdPrefix: com.flow
+  deploymentTarget:
+    macOS: "14.0"
+  createIntermediateGroups: true
+
+packages:
+  FlowCore:
+    path: ../
+  Kokoro:
+    # Vendored, not fetched. kokoro-swift has a local path dependency on
+    # Misaki, and SPM cannot resolve a remote package that has one.
+    # See Vendor/kokoro-swift/PROVENANCE.md.
+    path: ../Vendor/kokoro-swift
+
+targets:
+  Flow:
+    type: application
+    platform: macOS
+    sources:
+      - path: Flow
+    dependencies:
+      - package: FlowCore
+        product: FlowCore
+      - package: Kokoro
+        product: Kokoro
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.flow.Flow
+        MARKETING_VERSION: "0.1.0"
+        CURRENT_PROJECT_VERSION: "1"
+        GENERATE_INFOPLIST_FILE: YES
+        INFOPLIST_KEY_NSHumanReadableCopyright: ""
+        INFOPLIST_KEY_LSApplicationCategoryType: public.app-category.developer-tools
+        # Not sandboxed on purpose: the app spawns the `claude` binary.
+        ENABLE_HARDENED_RUNTIME: NO
+        SWIFT_VERSION: "6.0"
+        SWIFT_STRICT_CONCURRENCY: complete
+        DEAD_CODE_STRIPPING: YES

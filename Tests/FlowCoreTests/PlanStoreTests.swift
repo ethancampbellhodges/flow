@@ -95,10 +95,12 @@ func makePlan(title: String = "Test plan") -> Plan {
             #expect(revised.version == 2)
             #expect(revised.slides.count == 1)
 
+            // versions/ holds every version, current one included, so the
+            // folder is the complete record on its own.
             let archived = store.archivedVersions(of: plan.id)
-            #expect(archived.count == 1)
-            #expect(archived[0].version == 1)
+            #expect(archived.map(\.version) == [1, 2])
             #expect(archived[0].slides.count == 3)
+            #expect(archived[1].slides.count == 1)
         }
     }
 
@@ -125,22 +127,65 @@ func makePlan(title: String = "Test plan") -> Plan {
 
             try store.delete(id: plan.id)
 
-            #expect(store.url(for: plan.id) == nil)
+            #expect(paths.folder(for: plan.id) == nil)
             #expect(comments.load(planID: plan.id).isEmpty)
-            #expect(!FileManager.default.fileExists(atPath: paths.versionsDirectory(for: plan.id).path))
+            #expect(store.list().isEmpty)
         }
     }
 
-    @Test func findsAPlanEvenAfterItsFileIsRenamed() throws {
+    @Test func findsAPlanEvenAfterItsFolderIsRenamed() throws {
         try withTemporaryFlowHome { paths in
             let store = PlanStore(paths: paths)
             let plan = makePlan()
-            let url = try store.create(plan)
-            let renamed = url.deletingLastPathComponent()
-                .appendingPathComponent("hand-renamed" + PlanStore.idMarker(plan.id))
-            try FileManager.default.moveItem(at: url, to: renamed)
+            let folder = try store.create(plan)
+            let renamed = folder.url.deletingLastPathComponent()
+                .appendingPathComponent("hand-renamed" + FlowPaths.idMarker(plan.id))
+            try FileManager.default.moveItem(at: folder.url, to: renamed)
 
             #expect(try store.load(id: plan.id).title == plan.title)
+        }
+    }
+
+    /// Everything about one plan lives in one folder, so it can be copied,
+    /// backed up or moved on its own.
+    @Test func keepsEverythingForOnePlanInOneFolder() throws {
+        try withTemporaryFlowHome { paths in
+            let store = PlanStore(paths: paths)
+            let comments = CommentStore(paths: paths)
+            let plan = makePlan()
+            let folder = try store.create(plan)
+
+            try comments.add(Comment(
+                planID: plan.id, planVersion: 1, slideID: plan.slides[1].id,
+                slideTitle: "Steps", anchor: .slide, text: "note"
+            ))
+            try store.revise(id: plan.id, slides: plan.slides)
+
+            let manager = FileManager.default
+            #expect(manager.fileExists(atPath: folder.planFile.path))
+            #expect(manager.fileExists(atPath: folder.markdownFile.path))
+            #expect(manager.fileExists(atPath: folder.commentsFile.path))
+            #expect(manager.fileExists(atPath: folder.historyFile.path))
+            #expect(manager.fileExists(atPath: folder.versionFile(1).path))
+            #expect(manager.fileExists(atPath: folder.versionFile(2).path))
+
+            // Nothing about this plan is stored outside its folder.
+            let atRoot = try manager.contentsOfDirectory(atPath: paths.plans.path)
+            #expect(atRoot == [folder.url.lastPathComponent])
+        }
+    }
+
+    @Test func writesAReadableMarkdownMirror() throws {
+        try withTemporaryFlowHome { paths in
+            let store = PlanStore(paths: paths)
+            let plan = makePlan()
+            let folder = try store.create(plan)
+
+            let markdown = try String(contentsOf: folder.markdownFile, encoding: .utf8)
+            #expect(markdown.contains("# Test plan"))
+            #expect(markdown.contains("## 2. Steps"))
+            #expect(markdown.contains("- Watch the folder"))
+            #expect(markdown.contains("```mermaid"))
         }
     }
 
@@ -151,7 +196,7 @@ func makePlan(title: String = "Test plan") -> Plan {
         ("!!!", "plan"),
     ])
     func makesReadableSlugs(input: String, expected: String) {
-        #expect(PlanStore.slug(input) == expected)
+        #expect(FlowPaths.slug(input) == expected)
     }
 
     @Test func countsRevealsPerSlide() {
@@ -169,5 +214,93 @@ func makePlan(title: String = "Test plan") -> Plan {
 
         let bare = Slide(title: "Just a title", kind: .title)
         #expect(bare.narration == "Just a title")
+    }
+}
+
+@Suite struct HistoryTests {
+
+    /// The history log is the record of what happened to a plan. It is
+    /// append-only, and nothing that ever happened is rewritten.
+    @Test func recordsTheWholeLifeOfAPlan() throws {
+        try withTemporaryFlowHome { paths in
+            let store = PlanStore(paths: paths)
+            let comments = CommentStore(paths: paths)
+            let plan = makePlan()
+            try store.create(plan)
+
+            let comment = Comment(
+                planID: plan.id, planVersion: 1, slideID: plan.slides[1].id,
+                slideTitle: "Steps",
+                anchor: .bullet(index: 1, quote: "Watch the folder"),
+                text: "Use FSEvents."
+            )
+            try comments.add(comment)
+
+            var slides = plan.slides
+            slides[1] = Slide(
+                id: plan.slides[1].id, title: "Steps", kind: .bullets,
+                bullets: ["Write the store", "Watch the folder with FSEvents"]
+            )
+            slides.append(Slide(title: "Testing", kind: .prose, body: "How we check it."))
+            let revised = try store.revise(id: plan.id, slides: slides)
+            try comments.reanchor(planID: plan.id, to: revised)
+            try comments.apply(replies: [comment.id: "Switched to FSEvents."], status: .addressed, planID: plan.id)
+
+            let kinds = store.history(of: plan.id).map(\.kind)
+            #expect(kinds.contains(.created))
+            #expect(kinds.contains(.commentAdded))
+            #expect(kinds.contains(.revised))
+            #expect(kinds.contains(.slideChanged))
+            #expect(kinds.contains(.slideAdded))
+            #expect(kinds.contains(.commentAnswered))
+
+            let answered = store.history(of: plan.id).first { $0.kind == .commentAnswered }
+            #expect(answered?.detail == "Switched to FSEvents.")
+            #expect(answered?.commentID == comment.id)
+        }
+    }
+
+    @Test func recordsWhenARevisionOrphansAComment() throws {
+        try withTemporaryFlowHome { paths in
+            let store = PlanStore(paths: paths)
+            let comments = CommentStore(paths: paths)
+            let plan = makePlan()
+            try store.create(plan)
+            try comments.add(Comment(
+                planID: plan.id, planVersion: 1, slideID: plan.slides[1].id,
+                slideTitle: "Steps",
+                anchor: .bullet(index: 1, quote: "Watch the folder"),
+                text: "note"
+            ))
+
+            var slides = plan.slides
+            slides[1] = Slide(id: plan.slides[1].id, title: "Steps", kind: .bullets, bullets: ["Something else"])
+            let revised = try store.revise(id: plan.id, slides: slides)
+            try comments.reanchor(planID: plan.id, to: revised)
+
+            #expect(store.history(of: plan.id).contains { $0.kind == .commentOrphaned })
+        }
+    }
+
+    /// Old entries are never rewritten when new ones arrive.
+    @Test func appendsWithoutRewritingEarlierEntries() throws {
+        try withTemporaryFlowHome { paths in
+            let store = PlanStore(paths: paths)
+            let plan = makePlan()
+            let folder = try store.create(plan)
+
+            let first = store.history(of: plan.id)
+            try store.revise(id: plan.id, slides: plan.slides)
+            let second = store.history(of: plan.id)
+
+            #expect(second.count > first.count)
+            #expect(Array(second.prefix(first.count)).map(\.id) == first.map(\.id))
+
+            // It really is one JSON object per line.
+            let text = try String(contentsOf: folder.historyFile, encoding: .utf8)
+            let lines = text.split(separator: "\n")
+            #expect(lines.count == second.count)
+            #expect(lines.allSatisfy { $0.hasPrefix("{") && $0.hasSuffix("}") })
+        }
     }
 }

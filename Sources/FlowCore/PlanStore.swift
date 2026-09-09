@@ -14,9 +14,8 @@ public enum PlanStoreError: Error, CustomStringConvertible {
     }
 }
 
-/// One JSON file per plan, in `paths.plans`. `flow-mcp` owns writes here;
-/// the app reads and watches. Comments live in a separate file so the two
-/// processes never write the same path.
+/// Reads and writes plan folders. `flow-mcp` owns writes to `plan.json` and
+/// `versions/`; the app owns `comments.json`. They never write the same file.
 public struct PlanStore: Sendable {
     public static let maximumSlides = 120
 
@@ -29,96 +28,121 @@ public struct PlanStore: Sendable {
     // MARK: Reading
 
     public func list() -> [Plan] {
-        let urls = (try? FileManager.default.contentsOfDirectory(
-            at: paths.plans,
-            includingPropertiesForKeys: nil
-        )) ?? []
-        return urls
-            .filter { $0.pathExtension == "json" }
-            .compactMap { try? load(from: $0) }
+        paths.planFolders()
+            .compactMap { try? load(from: $0.planFile) }
             .sorted { $0.updatedAt > $1.updatedAt }
     }
 
     public func load(id: UUID) throws -> Plan {
-        guard let url = url(for: id) else { throw PlanStoreError.notFound(id) }
-        return try load(from: url)
+        guard let folder = paths.folder(for: id) else { throw PlanStoreError.notFound(id) }
+        return try load(from: folder.planFile)
     }
 
     public func load(from url: URL) throws -> Plan {
         try FlowJSON.decoder.decode(Plan.self, from: Data(contentsOf: url))
     }
 
-    /// Finds a plan's file by scanning for its id suffix, so a rename of the
-    /// human-readable part of the filename cannot lose the plan.
-    public func url(for id: UUID) -> URL? {
-        let urls = (try? FileManager.default.contentsOfDirectory(
-            at: paths.plans,
-            includingPropertiesForKeys: nil
-        )) ?? []
-        let marker = Self.idMarker(id)
-        return urls.first { $0.pathExtension == "json" && $0.lastPathComponent.contains(marker) }
+    public func folder(for id: UUID) throws -> PlanFolder {
+        guard let folder = paths.folder(for: id) else { throw PlanStoreError.notFound(id) }
+        return folder
     }
 
     // MARK: Writing
 
+    /// Creates the plan's folder and writes the first version.
     @discardableResult
-    public func create(_ plan: Plan) throws -> URL {
+    public func create(_ plan: Plan) throws -> PlanFolder {
         try validate(plan)
         try paths.createDirectories()
-        let url = paths.plans.appendingPathComponent(Self.filename(for: plan))
-        try FlowJSON.writeAtomically(plan, to: url)
-        return url
+
+        let folder = paths.newFolder(for: plan)
+        try folder.create()
+        try write(plan, to: folder)
+        try folder.versionFile(1).write(plan)
+
+        HistoryLog(folder: folder).append(HistoryEntry(
+            at: plan.createdAt,
+            kind: .created,
+            version: 1,
+            summary: "Created “\(plan.title)” with \(plan.slides.count) slides"
+        ))
+        return folder
     }
 
-    /// Archives the current version, then writes the replacement with an
-    /// incremented version number. Returns the saved plan.
+    /// Archives the current version, writes the replacement with an incremented
+    /// version number, and records what changed.
     @discardableResult
     public func revise(id: UUID, slides: [Slide], title: String? = nil, summary: String? = nil) throws -> Plan {
-        guard let url = url(for: id) else { throw PlanStoreError.notFound(id) }
-        var plan = try load(from: url)
+        let folder = try folder(for: id)
+        let previous = try load(from: folder.planFile)
         try validate(slides: slides)
 
-        try archive(plan)
+        // Keep the version that is being replaced, in case it was never saved.
+        try folder.versionFile(previous.version).write(previous)
 
+        var plan = previous
         plan.slides = slides
         if let title { plan.title = title }
         if let summary { plan.summary = summary }
         plan.version += 1
         plan.updatedAt = Date()
-        try FlowJSON.writeAtomically(plan, to: url)
+
+        try write(plan, to: folder)
+        try folder.versionFile(plan.version).write(plan)
+
+        var entries = [HistoryEntry(
+            kind: .revised,
+            version: plan.version,
+            summary: "Revised to version \(plan.version) — \(plan.slides.count) slides"
+        )]
+        entries += HistoryLog.slideEntries(from: previous, to: plan)
+        HistoryLog(folder: folder).append(entries)
+
         return plan
     }
 
-    /// Copies the plan as it stands into `versions/<id>/v<n>.json`.
-    public func archive(_ plan: Plan) throws {
-        let directory = paths.versionsDirectory(for: plan.id)
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        let url = directory.appendingPathComponent("v\(plan.version).json")
-        try FlowJSON.writeAtomically(plan, to: url)
+    private func write(_ plan: Plan, to folder: PlanFolder) throws {
+        try FlowJSON.writeAtomically(plan, to: folder.planFile)
+        // A readable mirror, so the folder is useful in Finder and to grep.
+        try FlowJSON.write(Data(PlanMarkdown.render(plan).utf8), to: folder.markdownFile)
     }
 
     public func archivedVersions(of id: UUID) -> [Plan] {
-        let directory = paths.versionsDirectory(for: id)
-        let urls = (try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)) ?? []
+        guard let folder = paths.folder(for: id) else { return [] }
+        let urls = (try? FileManager.default.contentsOfDirectory(
+            at: folder.versionsDirectory,
+            includingPropertiesForKeys: nil
+        )) ?? []
         return urls
             .filter { $0.pathExtension == "json" }
             .compactMap { try? load(from: $0) }
             .sorted { $0.version < $1.version }
     }
 
+    /// Rewrites `plan.md` for any folder missing it. The Markdown is a mirror,
+    /// so it can always be rebuilt from `plan.json`.
+    public func refreshMarkdownIfMissing() {
+        for folder in paths.planFolders() where !FileManager.default.fileExists(atPath: folder.markdownFile.path) {
+            guard let plan = try? load(from: folder.planFile) else { continue }
+            try? FlowJSON.write(Data(PlanMarkdown.render(plan).utf8), to: folder.markdownFile)
+        }
+    }
+
+    public func history(of id: UUID) -> [HistoryEntry] {
+        guard let folder = paths.folder(for: id) else { return [] }
+        return HistoryLog(folder: folder).read()
+    }
+
+    /// Removes the whole folder: plan, versions, comments and history.
     public func delete(id: UUID) throws {
-        guard let url = url(for: id) else { throw PlanStoreError.notFound(id) }
-        try FileManager.default.removeItem(at: url)
-        try? FileManager.default.removeItem(at: paths.versionsDirectory(for: id))
-        try? FileManager.default.removeItem(at: paths.commentsFile(for: id))
-        try? FileManager.default.removeItem(at: paths.sessionFile(for: id))
+        let folder = try folder(for: id)
+        try FileManager.default.removeItem(at: folder.url)
     }
 
     /// Tells the app to open a plan in the presenter.
     public func signalPresent(id: UUID) throws {
         try paths.createDirectories()
-        struct Signal: Codable { let planID: UUID; let at: Date }
-        try FlowJSON.writeAtomically(Signal(planID: id, at: Date()), to: paths.presentSignal)
+        try FlowJSON.writeAtomically(PresentSignal(planID: id, at: Date()), to: paths.presentSignal)
     }
 
     // MARK: Validation
@@ -131,36 +155,20 @@ public struct PlanStore: Sendable {
         guard !slides.isEmpty else { throw PlanStoreError.emptyPlan }
         guard slides.count <= Self.maximumSlides else { throw PlanStoreError.tooManySlides(slides.count) }
     }
+}
 
-    // MARK: Filenames
+public struct PresentSignal: Codable, Sendable {
+    public let planID: UUID
+    public let at: Date
 
-    static func idMarker(_ id: UUID) -> String {
-        "-" + id.uuidString.prefix(8).lowercased() + ".json"
+    public init(planID: UUID, at: Date) {
+        self.planID = planID
+        self.at = at
     }
+}
 
-    static func filename(for plan: Plan) -> String {
-        let formatter = DateFormatter()
-        formatter.dateFormat = "yyyy-MM-dd-HHmmss"
-        formatter.timeZone = .current
-        return formatter.string(from: plan.createdAt) + "-" + slug(plan.title) + idMarker(plan.id)
-    }
-
-    /// Lowercase, hyphenated, ASCII only, trimmed to a sane length.
-    static func slug(_ text: String) -> String {
-        let folded = text.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: .current)
-        var pieces: [String] = []
-        var current = ""
-        for character in folded {
-            if character.isLetter || character.isNumber, character.isASCII {
-                current.append(Character(character.lowercased()))
-            } else if !current.isEmpty {
-                pieces.append(current)
-                current = ""
-            }
-        }
-        if !current.isEmpty { pieces.append(current) }
-        let joined = pieces.joined(separator: "-")
-        if joined.isEmpty { return "plan" }
-        return String(joined.prefix(60))
+private extension URL {
+    func write(_ plan: Plan) throws {
+        try FlowJSON.writeAtomically(plan, to: self)
     }
 }
