@@ -39,10 +39,14 @@ struct SlideView: View {
         switch slide.kind {
         case .title, .prose:
             if let body = slide.body {
-                Text(markdown: body)
-                    .font(.system(size: baseFontSize * 0.55))
-                    .foregroundStyle(.secondary)
-                    .textSelection(.enabled)
+                // Scrolls rather than overflowing: a prose slide can carry
+                // several paragraphs, and they must all be reachable.
+                ScrollView(.vertical) {
+                    MarkdownView(markdown: body, size: baseFontSize * 0.55)
+                        .foregroundStyle(slide.kind == .title ? AnyShapeStyle(.secondary) : AnyShapeStyle(.primary))
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .scrollBounceBehavior(.basedOnSize)
             }
 
         case .bullets:

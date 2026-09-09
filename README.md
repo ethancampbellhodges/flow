@@ -106,6 +106,10 @@ Ask Claude Code to present a plan. It appears in Flow on its own.
 Click any bullet's speech-bubble button, or any node in a diagram, to comment on
 just that thing.
 
+Slide bodies take real Markdown: paragraphs separated by blank lines, bulleted
+and numbered lists, block quotes and fenced code each render as their own block,
+and a long prose slide scrolls.
+
 ## Speech
 
 Kokoro-82M runs locally through MLX on the GPU. The model (about 330 MB)

@@ -31,6 +31,10 @@ Write slides for a person watching and listening, not for a document reader.
   picture of how the pieces connect is the main thing Flow adds over the
   terminal.
 - **Use a `files` slide** to list the paths you will change.
+- **`body` takes real Markdown.** Separate paragraphs with a blank line; lists,
+  numbered steps, block quotes and fenced code all render as their own blocks. A
+  `prose` slide scrolls, so it can carry a few paragraphs when the idea needs
+  them — but a slide that needs five is still two slides.
 - **Keep `code` slides under 20 lines.** Show the shape, not the whole file.
 - **Write `notes` as spoken prose.** They are read aloud. Do not repeat the
   bullets; say the thing a person would say while pointing at the slide. Two or
