@@ -44,7 +44,8 @@ public final class PlanWatcher: @unchecked Sendable {
         let callback: FSEventStreamCallback = { _, info, count, eventPaths, _, _ in
             guard let info else { return }
             let watcher = Unmanaged<PlanWatcher>.fromOpaque(info).takeUnretainedValue()
-            guard let changed = unsafeBitCast(eventPaths, to: NSArray.self) as? [String] else { return }
+            // Safe because the stream is created with UseCFTypes.
+            guard let changed = unsafeBitCast(eventPaths, to: CFArray.self) as? [String] else { return }
             watcher.received(paths: Array(changed.prefix(Int(count))))
         }
 
@@ -55,7 +56,13 @@ public final class PlanWatcher: @unchecked Sendable {
             watched,
             FSEventStreamEventId(kFSEventStreamEventIdSinceNow),
             0.1,
-            FSEventStreamCreateFlags(kFSEventStreamCreateFlagFileEvents | kFSEventStreamCreateFlagNoDefer)
+            // UseCFTypes is required. Without it `eventPaths` is a C `char **`,
+            // and bridging that to NSArray reads garbage and segfaults.
+            FSEventStreamCreateFlags(
+                kFSEventStreamCreateFlagFileEvents
+                    | kFSEventStreamCreateFlagNoDefer
+                    | kFSEventStreamCreateFlagUseCFTypes
+            )
         ) else { return }
 
         self.stream = stream
@@ -96,12 +103,18 @@ public final class PlanWatcher: @unchecked Sendable {
 
     /// Everything about a plan now lives in one folder, so the file name says
     /// what changed.
+    ///
+    /// Paths are compared after resolving symlinks: FSEvents reports the real
+    /// path (`/private/var/...`), which does not match a path built from
+    /// `/var/...`.
     func classify(_ changed: Set<String>) -> [Change] {
         var changes: [Change] = []
-        let signal = paths.presentSignal.path
-        if changed.contains(where: { $0 == signal }) { changes.append(.presentRequested) }
+        let resolved = Set(changed.map(Self.resolve))
+        let signal = Self.resolve(paths.presentSignal.path)
+        if resolved.contains(signal) { changes.append(.presentRequested) }
 
-        let inPlans = changed.filter { $0.hasPrefix(paths.plans.path) }
+        let plansPath = Self.resolve(paths.plans.path)
+        let inPlans = resolved.filter { $0.hasPrefix(plansPath) }
         if inPlans.contains(where: { ($0 as NSString).lastPathComponent == "comments.json" }) {
             changes.append(.comments)
         }
@@ -109,5 +122,16 @@ public final class PlanWatcher: @unchecked Sendable {
             changes.append(.plans)
         }
         return changes
+    }
+
+    /// Resolves the existing part of a path, so a file that has not been
+    /// created yet still compares correctly.
+    static func resolve(_ path: String) -> String {
+        let url = URL(fileURLWithPath: path)
+        if FileManager.default.fileExists(atPath: path) {
+            return url.resolvingSymlinksInPath().path
+        }
+        let parent = url.deletingLastPathComponent().resolvingSymlinksInPath()
+        return parent.appendingPathComponent(url.lastPathComponent).path
     }
 }
