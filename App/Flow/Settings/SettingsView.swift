@@ -13,53 +13,62 @@ struct SettingsView: View {
 
 struct SpeechSettings: View {
     @Environment(Narrator.self) private var narrator
+    @State private var voices: [String] = []
 
     var body: some View {
         @Bindable var narrator = narrator
         Form {
             Section {
-                Picker("Engine", selection: $narrator.choice) {
+                Picker("Engine", selection: Binding(
+                    get: { narrator.choice },
+                    set: { choice in Task { await narrator.use(choice) } }
+                )) {
                     ForEach(Narrator.EngineChoice.allCases, id: \.self) { choice in
                         Text(choice.label).tag(choice)
                     }
                 }
                 LabeledContent("Speaking now", value: narrator.activeEngineName)
             } footer: {
-                // Say plainly which engine is live, rather than implying Kokoro
-                // when the fallback is doing the work.
-                if narrator.choice == .kokoro && !narrator.isKokoroReady {
-                    Text("Kokoro is not ready yet. The system voice speaks until it is.")
+                // Say plainly which engine is live, rather than implying the
+                // chosen one when the fallback is doing the work.
+                if narrator.choice != .system && !narrator.isEngineReady {
+                    Text("\(narrator.choice.label) is not ready yet. The system voice speaks until it is.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
             }
 
-            Section("Kokoro") {
-                Picker("Voice", selection: $narrator.voice) {
-                    ForEach(KokoroSpeechEngine.availableVoices, id: \.self) { voice in
-                        Text(voice).tag(voice)
+            if narrator.choice != .system {
+                Section("Voice") {
+                    Picker("Voice", selection: $narrator.voice) {
+                        ForEach(voices, id: \.self) { voice in
+                            Text(voice).tag(voice)
+                        }
                     }
-                }
-                .disabled(narrator.choice != .kokoro)
+                    .disabled(voices.isEmpty)
 
-                HStack {
-                    Text("Speed")
-                    Slider(value: $narrator.speed, in: 0.6...1.6, step: 0.05)
-                    Text(narrator.speed, format: .number.precision(.fractionLength(2)))
-                        .monospacedDigit()
-                        .frame(width: 44)
-                }
+                    HStack {
+                        Text("Speed")
+                        Slider(value: $narrator.speed, in: 0.6...1.6, step: 0.05)
+                        Text(narrator.speed, format: .number.precision(.fractionLength(2)))
+                            .monospacedDigit()
+                            .frame(width: 44)
+                    }
 
-                if let status = narrator.status {
-                    Text(status).font(.caption).foregroundStyle(.secondary)
+                    if let status = narrator.status {
+                        Text(status).font(.caption).foregroundStyle(.secondary)
+                    }
+                    Button("Download and warm up") {
+                        Task { await narrator.prepareEngine() }
+                    }
+                    .disabled(narrator.isEngineReady)
                 }
-                Button("Download and warm up") {
-                    Task { await narrator.prepareKokoro() }
-                }
-                .disabled(narrator.isKokoroReady)
             }
         }
         .formStyle(.grouped)
+        .task(id: "\(narrator.choice)-\(narrator.isEngineReady)") {
+            voices = await narrator.availableVoices()
+        }
         .onChange(of: narrator.voice) { Task { await narrator.applyVoiceSettings() } }
         .onChange(of: narrator.speed) { Task { await narrator.applyVoiceSettings() } }
     }

@@ -18,7 +18,7 @@ struct FlowApp: App {
                 .environment(settings)
                 .task {
                     // The app is usable on the system voice while this runs.
-                    await narrator.prepareKokoro()
+                    await narrator.prepareEngine()
                 }
         }
         .defaultSize(width: 1180, height: 760)

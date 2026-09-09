@@ -35,7 +35,7 @@ into a session you are already running.
 | `Sources/FlowMCP` | `flow-mcp`, the stdio MCP server Claude talks to. |
 | `App/` | The SwiftUI app. `project.yml` is the source of truth; the `.xcodeproj` is generated. |
 | `skill/flow/` | The Claude Code skill that teaches Claude how to author slides and how to replan. |
-| `Vendor/kokoro-swift` | Kokoro-82M text to speech, vendored. See its `PROVENANCE.md` for why. |
+| Speech | Supertonic-3 and Kokoro-82M, both on the Neural Engine, from [speech-swift](https://github.com/soniqo/speech-swift) (Apache-2.0). |
 
 ## Everything stays on your machine
 
@@ -112,30 +112,41 @@ and a long prose slide scrolls.
 
 ## Speech
 
-Kokoro-82M runs locally through MLX on the GPU. The model (about 330 MB)
-downloads on first launch into `~/Library/Application Support/Flow/models`.
-Until it is ready — and on any synthesis failure — Flow speaks with the macOS
-system voice instead, and Settings says which engine is actually talking. The
-app is never silent.
+Two local engines, both on the Neural Engine through CoreML, plus the macOS
+system voice as a fallback that is always available. Pick one in Settings; it
+says which engine is actually speaking, so the fallback is never mistaken for
+the real thing.
 
-Narration is synthesised sentence by sentence and played as it arrives, and the
-*next* slide is synthesised once the current one is done, so advancing does not
-pause. Measured on an M-series Mac, release build:
+| Engine | Default? | Voices | Measured on an M-series Mac |
+| --- | --- | --- | --- |
+| **Supertonic-3** (99M) | yes | 10 (F1–F5, M1–M5), 44.1 kHz | 0.9 s to first word; ~6x real time |
+| **Kokoro-82M** | no | 54, 24 kHz | 1.5 s to first word; ~4x real time. Warmer voice. |
+| System voice | fallback | macOS voices | Instant, and robotic |
 
-| | |
-| --- | --- |
-| Warm synthesis | ~3x faster than real time (5.3 s of speech in ~1.6 s) |
-| First sentence of a session | 4–7 s, mostly Metal kernel compilation |
+Supertonic is about 1.7x quicker to the first word and 1.4–2.4x quicker
+overall. Its published figure of 167x real time did not reproduce here.
+Note it is the larger download of the two: about 760 MB against Kokoro's 310 MB.
 
-The pipeline is warmed with a throwaway sentence at launch, and Flow holds a
-`beginActivity` assertion while speaking so App Nap does not throttle it in the
-background. Two things matter for staying ahead of playback: the current slide
-never shares the GPU with the next slide's prefetch, and synthesis runs at
-`userInitiated` priority.
+Models download on first launch into `~/Library/Application Support/Flow/models`.
+Until one is ready — and on any synthesis failure — the system voice speaks, so
+the app is never silent.
 
-The CoreML/Neural Engine backend is not used: `VoiceDownloader` only publishes
-MLX weights, and CoreML needs a segmented model you would have to convert
-yourself.
+### Staying ahead of playback
+
+Synthesis costs a fixed amount per call plus a rate per second of speech, so how
+the work is divided matters more than raw throughput:
+
+- Narration splits into the **first sentence** and **everything else**. Splitting
+  further would pay the per-call cost again for no gain.
+- The **next slide is only synthesised once the current one is done**. Running
+  both at once makes them share the Neural Engine, and the slide actually being
+  spoken falls behind its own playback.
+- Audio is **cached on disk** in the plan's folder, keyed by a hash of the text,
+  voice and speed. Re-presenting a plan costs nothing — measured at 239 ms for
+  19.5 s of narration — and after a revision only the slides whose words changed
+  are synthesised again.
+- Synthesis runs at `userInitiated`, and Flow holds a `beginActivity` assertion
+  while speaking so App Nap does not throttle it in the background.
 
 ## What Flow's Claude session may do
 

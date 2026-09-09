@@ -2,17 +2,20 @@ name: Flow
 options:
   bundleIdPrefix: com.flow
   deploymentTarget:
-    macOS: "14.0"
+    # speech-swift needs macOS 15: its CoreML pipelines use the persistent
+    # Neural Engine state API.
+    macOS: "15.0"
   createIntermediateGroups: true
 
 packages:
   FlowCore:
     path: ../
-  Kokoro:
-    # Vendored, not fetched. kokoro-swift has a local path dependency on
-    # Misaki, and SPM cannot resolve a remote package that has one.
-    # See Vendor/kokoro-swift/PROVENANCE.md.
-    path: ../Vendor/kokoro-swift
+  SpeechSwift:
+    # Supertonic and Kokoro, both on CoreML / the Neural Engine. Replaces the
+    # vendored MLX kokoro-swift: same voices available, far faster, and it
+    # resolves remotely instead of needing to be copied into the repo.
+    url: https://github.com/soniqo/speech-swift
+    branch: main
 
 targets:
   Flow:
@@ -23,8 +26,10 @@ targets:
     dependencies:
       - package: FlowCore
         product: FlowCore
-      - package: Kokoro
-        product: Kokoro
+      - package: SpeechSwift
+        product: SupertonicTTS
+      - package: SpeechSwift
+        product: KokoroTTS
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.flow.Flow

@@ -11,27 +11,37 @@ import os
 final class Narrator {
 
     enum EngineChoice: String, CaseIterable {
+        case supertonic
         case kokoro
         case system
 
         var label: String {
             switch self {
-            case .kokoro: return "Kokoro (local, natural)"
+            case .supertonic: return "Supertonic (fastest, 44.1 kHz)"
+            case .kokoro: return "Kokoro (warmest, 54 voices)"
             case .system: return "System voice (always available)"
+            }
+        }
+
+        var defaultVoice: String {
+            switch self {
+            case .supertonic: return SupertonicSpeechEngine.defaultVoice
+            case .kokoro: return KokoroSpeechEngine.defaultVoice
+            case .system: return ""
             }
         }
     }
 
     private(set) var isSpeaking = false
     private(set) var status: String?
-    /// True once Kokoro is downloaded and warm.
-    private(set) var isKokoroReady = false
+    /// True once the chosen neural engine is downloaded and warm.
+    private(set) var isEngineReady = false
     private(set) var activeEngineName = "System voice"
 
     /// The user's choice. Falls back to the system voice when Kokoro cannot run.
     var enabled = true
-    var choice: EngineChoice = .kokoro
-    var voice: String = KokoroSpeechEngine.defaultVoice
+    var choice: EngineChoice = .supertonic
+    var voice: String = SupertonicSpeechEngine.defaultVoice
     var speed: Float = 1.0
 
     /// Called when a slide's narration finishes, so the presenter can
@@ -40,6 +50,7 @@ final class Narrator {
 
     private let engineNode = AVAudioEngine()
     private let player = AVAudioPlayerNode()
+    private let supertonic: SupertonicSpeechEngine
     private let kokoro: KokoroSpeechEngine
     private let system = SystemSpeechEngine()
     private let paths: FlowPaths
@@ -62,35 +73,72 @@ final class Narrator {
 
     init(paths: FlowPaths = .default) {
         self.paths = paths
+        supertonic = SupertonicSpeechEngine(cacheDirectory: paths.models)
         kokoro = KokoroSpeechEngine(cacheDirectory: paths.models)
         engineNode.attach(player)
     }
 
     // MARK: Model setup
 
-    /// Downloads and warms Kokoro. Safe to call at launch; the app stays usable
-    /// on the system voice while it runs.
-    func prepareKokoro() async {
-        guard choice == .kokoro, !isKokoroReady else { return }
+    /// Downloads and warms the chosen engine. Safe to call at launch; the app
+    /// stays usable on the system voice while it runs.
+    func prepareEngine() async {
+        guard choice != .system, !isEngineReady else { return }
+        let chosen = choice
         status = "Preparing the voice model"
         do {
-            await kokoro.setVoice(voice)
-            await kokoro.setSpeed(speed)
-            try await kokoro.prepare { [weak self] message in
-                Task { @MainActor in self?.status = message }
+            switch chosen {
+            case .supertonic:
+                await supertonic.setVoice(voice)
+                await supertonic.setSpeed(speed)
+                try await supertonic.prepare { [weak self] message in
+                    Task { @MainActor in self?.status = message }
+                }
+                activeEngineName = supertonic.name
+            case .kokoro:
+                await kokoro.setVoice(voice)
+                await kokoro.setSpeed(speed)
+                try await kokoro.prepare { [weak self] message in
+                    Task { @MainActor in self?.status = message }
+                }
+                activeEngineName = kokoro.name
+            case .system:
+                return
             }
-            isKokoroReady = true
-            activeEngineName = kokoro.name
+            // The user may have switched engines while this was downloading.
+            guard choice == chosen else { return }
+            isEngineReady = true
             status = nil
-            log.notice("Kokoro is ready. Voice \(self.voice, privacy: .public).")
+            log.notice("\(self.activeEngineName, privacy: .public) is ready. Voice \(self.voice, privacy: .public).")
         } catch {
             // Not fatal. The system voice covers it, and the user is told which
             // engine is actually speaking.
-            isKokoroReady = false
+            isEngineReady = false
             activeEngineName = system.name
-            status = "Kokoro is unavailable, using the system voice. \(error.localizedDescription)"
-            log.error("Kokoro failed, falling back to the system voice: \(error.localizedDescription, privacy: .public)")
+            status = "\(chosen.label) is unavailable, using the system voice. \(error.localizedDescription)"
+            log.error("\(chosen.rawValue, privacy: .public) failed, falling back: \(error.localizedDescription, privacy: .public)")
         }
+    }
+
+    /// Voices the chosen engine offers.
+    func availableVoices() async -> [String] {
+        switch choice {
+        case .supertonic: return await supertonic.voices
+        case .kokoro: return await kokoro.voices
+        case .system: return []
+        }
+    }
+
+    /// Switches engine: drops the cached audio, resets to that engine's default
+    /// voice, and downloads it if needed.
+    func use(_ newChoice: EngineChoice) async {
+        guard newChoice != choice else { return }
+        choice = newChoice
+        voice = newChoice.defaultVoice
+        isEngineReady = false
+        activeEngineName = system.name
+        clearCache()
+        await prepareEngine()
     }
 
     // MARK: Speaking
@@ -265,7 +313,8 @@ final class Narrator {
             return cached
         }
 
-        let useKokoro = choice == .kokoro && isKokoroReady
+        let chosen = isEngineReady ? choice : .system
+        let supertonic = self.supertonic
         let kokoro = self.kokoro
         let system = self.system
         let log = self.log
@@ -276,14 +325,17 @@ final class Narrator {
         return await Task(priority: .userInitiated) { () -> SpeechAudio? in
             let started = ContinuousClock.now
             var audio: SpeechAudio?
-            if useKokoro {
-                do {
-                    audio = try await kokoro.synthesize(text)
-                } catch {
-                    log.error("Kokoro synthesis failed: \(error.localizedDescription, privacy: .public)")
+            do {
+                switch chosen {
+                case .supertonic: audio = try await supertonic.synthesize(text)
+                case .kokoro: audio = try await kokoro.synthesize(text)
+                case .system: audio = try await system.synthesize(text)
                 }
+            } catch {
+                log.error("\(chosen.rawValue, privacy: .public) synthesis failed: \(error.localizedDescription, privacy: .public)")
             }
             if audio == nil {
+                // Fall back rather than go silent.
                 audio = try? await system.synthesize(text)
             }
             if let audio {
@@ -292,7 +344,7 @@ final class Narrator {
                 let millis = took.components.seconds * 1000
                     + Int64(took.components.attoseconds / 1_000_000_000_000_000)
                 let seconds = Double(audio.samples.count) / audio.sampleRate
-                log.info("\(useKokoro ? "Kokoro" : "System", privacy: .public): \(seconds, format: .fixed(precision: 1))s of audio in \(millis)ms")
+                log.info("\(chosen.rawValue, privacy: .public): \(seconds, format: .fixed(precision: 1))s of audio in \(millis)ms")
             }
             return audio
         }.value
@@ -325,6 +377,8 @@ final class Narrator {
     }
 
     func applyVoiceSettings() async {
+        await supertonic.setVoice(voice)
+        await supertonic.setSpeed(speed)
         await kokoro.setVoice(voice)
         await kokoro.setSpeed(speed)
         clearCache()
