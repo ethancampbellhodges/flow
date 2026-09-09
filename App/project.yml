@@ -27,6 +27,8 @@ targets:
       - package: FlowCore
         product: FlowCore
       - package: SpeechSwift
+        product: Qwen3TTS
+      - package: SpeechSwift
         product: SupertonicTTS
       - package: SpeechSwift
         product: KokoroTTS

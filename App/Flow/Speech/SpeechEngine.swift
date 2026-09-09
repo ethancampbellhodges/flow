@@ -101,3 +101,24 @@ final class SystemSpeechEngine: SpeechEngine, @unchecked Sendable {
             ?? AVSpeechSynthesisVoice(language: "en-US")
     }
 }
+
+/// Thrown when a synthesis call outlives its budget.
+struct SpeechTimeout: Error {}
+
+/// Runs `work`, giving up after `seconds`. A model that stalls must not leave
+/// the presenter silent — the caller falls back to the system voice.
+func withTimeout<T: Sendable>(
+    seconds: Int,
+    _ work: @escaping @Sendable () async throws -> T
+) async throws -> T {
+    try await withThrowingTaskGroup(of: T.self) { group in
+        group.addTask { try await work() }
+        group.addTask {
+            try await Task.sleep(for: .seconds(seconds))
+            throw SpeechTimeout()
+        }
+        guard let first = try await group.next() else { throw SpeechTimeout() }
+        group.cancelAll()
+        return first
+    }
+}

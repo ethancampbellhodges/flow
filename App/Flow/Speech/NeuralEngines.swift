@@ -1,13 +1,128 @@
 import Foundation
 import KokoroTTS
+import Qwen3TTS
 import SupertonicTTS
 
-/// Supertonic-3: 99M parameters, non-autoregressive flow matching, running on
-/// the Neural Engine at 44.1 kHz.
+/// Qwen3-TTS: a 1.7B autoregressive model on MLX, 24 kHz.
 ///
-/// This is the default because it is dramatically faster than an
-/// autoregressive model — fast enough that synthesis stops being something the
-/// presenter has to work around.
+/// The largest of the three by a wide margin. It is here for voice quality and
+/// its `instruct` control over delivery, not for speed — see the model library
+/// for the measured difference.
+/// Qwen3-TTS: a 0.6B autoregressive model on MLX, 24 kHz, with named speakers.
+///
+/// The CustomVoice build, not Base. Base ships no speakers and is meant for
+/// cloning from reference audio; asked to speak without one it generates until
+/// it hits the token cap, which took over twenty minutes for a single word.
+///
+/// A serial dispatch queue rather than an actor. MLX blocks the calling thread
+/// inside `eval`, and a blocking call on Swift's cooperative pool starves every
+/// other task on it — which is how a warm-up here once wedged the whole app.
+/// A queue of its own gives the model a real thread to block.
+final class Qwen3SpeechEngine: SpeechEngine, @unchecked Sendable {
+
+    nonisolated let name = "Qwen3-TTS"
+    /// CustomVoice: named speakers, and a quarter the size of the 1.7B Base.
+    nonisolated static let modelId = "aufklarer/Qwen3-TTS-12Hz-0.6B-CustomVoice-MLX-bf16"
+    /// Resolved from the model once it loads, since it ships the speaker list.
+    nonisolated static let defaultVoice = ""
+
+    private let queue = DispatchQueue(label: "com.flow.speech.qwen3", qos: .userInitiated)
+    private let cacheDirectory: URL
+
+    // Only touched on `queue`.
+    private var model: Qwen3TTSModel?
+    private var voice: String
+    private var speed: Float
+
+    init(cacheDirectory: URL, voice: String = Qwen3SpeechEngine.defaultVoice, speed: Float = 1.0) {
+        self.cacheDirectory = cacheDirectory
+        self.voice = voice
+        self.speed = speed
+    }
+
+    func setVoice(_ newVoice: String) async {
+        await onQueue { self.voice = newVoice }
+    }
+
+    func setSpeed(_ newSpeed: Float) async {
+        await onQueue { self.speed = newSpeed }
+    }
+
+    var isReady: Bool {
+        get async { await onQueue { self.model != nil } }
+    }
+
+    var voices: [String] {
+        get async { await onQueue { self.model?.availableSpeakers ?? [] } }
+    }
+
+    func prepare(progress: @Sendable @escaping (Double, String) -> Void = { _, _ in }) async throws {
+        if await isReady { return }
+        let directory = cacheDirectory.appendingPathComponent("qwen3", isDirectory: true)
+        let loaded = try await Qwen3TTSModel.fromPretrained(
+            modelId: Self.modelId,
+            cacheDir: directory,
+            tokenizerCacheDir: directory.appendingPathComponent("tokenizer", isDirectory: true)
+        ) { fraction, message in progress(fraction, message) }
+
+        // A short phrase on purpose. This model is autoregressive, so warm-up
+        // cost scales with what it says; a full sentence here blocked the app
+        // for over twenty minutes.
+        progress(0.95, "Warming up")
+        await onQueue {
+            self.model = loaded
+            // Base ships no speakers; CustomVoice does. Take the first unless
+            // the user already chose one, so nothing asks it to speak
+            // speaker-less.
+            if self.voice.isEmpty || !loaded.availableSpeakers.contains(self.voice) {
+                self.voice = loaded.availableSpeakers.first ?? ""
+            }
+            _ = loaded.synthesize(
+                text: "Ready.",
+                language: "english",
+                speaker: self.voice.isEmpty ? nil : self.voice,
+                instruct: Qwen3TTSModel.defaultInstruct
+            )
+        }
+    }
+
+    func synthesize(_ text: String) async throws -> SpeechAudio {
+        let cleaned = SpeechText.prepare(text)
+        guard !cleaned.isEmpty else { throw SpeechError.synthesisFailed("Nothing to say.") }
+
+        let samples: [Float] = try await onQueueThrowing {
+            guard let model = self.model else { throw SpeechError.modelNotReady }
+            // Unlike the other two this returns rather than throws, so an empty
+            // result is the only signal that it failed.
+            return model.synthesize(
+                text: cleaned,
+                language: "english",
+                speaker: self.voice.isEmpty ? nil : self.voice,
+                instruct: Qwen3TTSModel.defaultInstruct
+            )
+        }
+        guard !samples.isEmpty else { throw SpeechError.synthesisFailed("Qwen3-TTS returned no audio.") }
+        return SpeechAudio(samples: samples, sampleRate: 24_000)
+    }
+
+    // MARK: Queue hops
+
+    private func onQueue<T>(_ work: @escaping () -> T) async -> T {
+        await withCheckedContinuation { continuation in
+            queue.async { continuation.resume(returning: work()) }
+        }
+    }
+
+    private func onQueueThrowing<T>(_ work: @escaping () throws -> T) async throws -> T {
+        try await withCheckedThrowingContinuation { continuation in
+            queue.async {
+                do { continuation.resume(returning: try work()) }
+                catch { continuation.resume(throwing: error) }
+            }
+        }
+    }
+}
+
 actor SupertonicSpeechEngine: SpeechEngine {
 
     nonisolated let name = "Supertonic"

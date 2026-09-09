@@ -11,20 +11,23 @@ import os
 final class Narrator {
 
     enum EngineChoice: String, CaseIterable {
+        case qwen3
         case supertonic
         case kokoro
         case system
 
         var label: String {
             switch self {
+            case .qwen3: return "Qwen3-TTS (largest, most expressive)"
             case .supertonic: return "Supertonic (fastest, 44.1 kHz)"
-            case .kokoro: return "Kokoro (warmest, 54 voices)"
+            case .kokoro: return "Kokoro (warm, 54 voices)"
             case .system: return "System voice (always available)"
             }
         }
 
         var defaultVoice: String {
             switch self {
+            case .qwen3: return Qwen3SpeechEngine.defaultVoice
             case .supertonic: return SupertonicSpeechEngine.defaultVoice
             case .kokoro: return KokoroSpeechEngine.defaultVoice
             case .system: return ""
@@ -50,6 +53,7 @@ final class Narrator {
 
     private let engineNode = AVAudioEngine()
     private let player = AVAudioPlayerNode()
+    private let qwen3: Qwen3SpeechEngine
     private let supertonic: SupertonicSpeechEngine
     private let kokoro: KokoroSpeechEngine
     private let system = SystemSpeechEngine()
@@ -73,6 +77,7 @@ final class Narrator {
 
     init(paths: FlowPaths = .default) {
         self.paths = paths
+        qwen3 = Qwen3SpeechEngine(cacheDirectory: paths.models)
         supertonic = SupertonicSpeechEngine(cacheDirectory: paths.models)
         kokoro = KokoroSpeechEngine(cacheDirectory: paths.models)
         engineNode.attach(player)
@@ -88,6 +93,13 @@ final class Narrator {
         status = "Preparing the voice model"
         do {
             switch chosen {
+            case .qwen3:
+                await qwen3.setVoice(voice)
+                await qwen3.setSpeed(speed)
+                try await qwen3.prepare { [weak self] fraction, message in
+                    Task { @MainActor in self?.report(chosen, fraction, message) }
+                }
+                activeEngineName = qwen3.name
             case .supertonic:
                 await supertonic.setVoice(voice)
                 await supertonic.setSpeed(speed)
@@ -119,6 +131,9 @@ final class Narrator {
             log.error("\(chosen.rawValue, privacy: .public) failed, falling back: \(error.localizedDescription, privacy: .public)")
         }
     }
+
+    /// How long one chunk may take before the system voice takes over.
+    static let synthesisTimeout: Int = 60
 
     /// Per-model state for the model library.
     private(set) var modelStates: [String: ModelState] = [:]
@@ -171,6 +186,12 @@ final class Narrator {
         modelStates[model.id] = .downloading(fraction: 0, message: "Starting")
         do {
             switch model.engine {
+            case .qwen3:
+                try await qwen3.prepare { [weak self] fraction, message in
+                    Task { @MainActor in
+                        self?.modelStates[model.id] = .downloading(fraction: fraction, message: message)
+                    }
+                }
             case .supertonic:
                 try await supertonic.prepare { [weak self] fraction, message in
                     Task { @MainActor in
@@ -243,6 +264,7 @@ final class Narrator {
     /// Voices the chosen engine offers.
     func availableVoices() async -> [String] {
         switch choice {
+        case .qwen3: return await qwen3.voices
         case .supertonic: return await supertonic.voices
         case .kokoro: return await kokoro.voices
         case .system: return []
@@ -434,6 +456,7 @@ final class Narrator {
         }
 
         let chosen = isEngineReady ? choice : .system
+        let qwen3 = self.qwen3
         let supertonic = self.supertonic
         let kokoro = self.kokoro
         let system = self.system
@@ -446,11 +469,18 @@ final class Narrator {
             let started = ContinuousClock.now
             var audio: SpeechAudio?
             do {
-                switch chosen {
-                case .supertonic: audio = try await supertonic.synthesize(text)
-                case .kokoro: audio = try await kokoro.synthesize(text)
-                case .system: audio = try await system.synthesize(text)
+                // Bounded: a model that stalls falls back to the system voice
+                // rather than leaving the slide silent for ever.
+                audio = try await withTimeout(seconds: Self.synthesisTimeout) {
+                    switch chosen {
+                    case .qwen3: return try await qwen3.synthesize(text)
+                    case .supertonic: return try await supertonic.synthesize(text)
+                    case .kokoro: return try await kokoro.synthesize(text)
+                    case .system: return try await system.synthesize(text)
+                    }
                 }
+            } catch is SpeechTimeout {
+                log.error("\(chosen.rawValue, privacy: .public) took longer than \(Self.synthesisTimeout)s; using the system voice")
             } catch {
                 log.error("\(chosen.rawValue, privacy: .public) synthesis failed: \(error.localizedDescription, privacy: .public)")
             }
@@ -497,6 +527,8 @@ final class Narrator {
     }
 
     func applyVoiceSettings() async {
+        await qwen3.setVoice(voice)
+        await qwen3.setSpeed(speed)
         await supertonic.setVoice(voice)
         await supertonic.setSpeed(speed)
         await kokoro.setVoice(voice)

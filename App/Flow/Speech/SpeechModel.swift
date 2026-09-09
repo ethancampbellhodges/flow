@@ -25,6 +25,19 @@ struct SpeechModel: Identifiable, Hashable, Sendable {
     /// Directory under `models/`, or `nil` for a model with nothing to download.
     let directoryName: String?
 
+    static let qwen3 = SpeechModel(
+        id: "qwen3-tts",
+        name: "Qwen3-TTS 0.6B",
+        engine: .qwen3,
+        languages: "10 languages · named speakers",
+        quality: 5,
+        speed: 2,
+        approximateBytes: 1_400 * 1_000_000,
+        badge: "MOST EXPRESSIVE",
+        detail: "0.6B CustomVoice, 24 kHz. Autoregressive, so the slowest here — but the most expressive.",
+        directoryName: "qwen3"
+    )
+
     static let supertonic = SpeechModel(
         id: "supertonic-3",
         name: "Supertonic 3",
@@ -65,6 +78,11 @@ struct SpeechModel: Identifiable, Hashable, Sendable {
     )
 
     /// Recommended first, then the rest, matching how the library reads.
+    ///
+    /// `.qwen3` is deliberately not listed. The engine works and stays in the
+    /// repo, but it is autoregressive and far slower than the other two, and
+    /// its speed was never measured end to end. Add it back to this array to
+    /// bring it into the library.
     static let all: [SpeechModel] = [.supertonic, .kokoro, .system]
     static let recommended = SpeechModel.supertonic
 
