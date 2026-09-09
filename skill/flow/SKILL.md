@@ -23,6 +23,28 @@ Call `present_plan`. It creates the plan and opens it on screen.
 
 Write slides for a person watching and listening, not for a document reader.
 
+### Write every plan in Simplified Technical English
+
+Plans are read aloud and read on a screen, so the words have to be plain.
+Follow ASD-STE100:
+
+- **Short sentences.** 20 words at most for an instruction, 25 for a
+  description. `present_plan` counts them and tells you which ones ran long.
+- **One idea per sentence.** If it needs "and", it is two sentences.
+- **Active voice only.** "The app writes the file", never "the file is written".
+- **Simple present tense** wherever it works.
+- **One meaning per word, one word per meaning.** Pick a term and keep it. If a
+  thing is a "plan", it is never later a "document" or a "deck".
+- **Three nouns together at most.** Not "plan revision comment anchor logic".
+- **Keep the articles.** "The store writes the file", not "Store writes file".
+- **Start an instruction with its verb.** "Write the store first."
+- **No slang, no idioms, no metaphors.** Nothing "under the hood" or "out of
+  the box".
+- **Avoid `-ing` where a simple verb works.** "It writes", not "it is writing".
+
+This applies to slide titles, bullets, body text and the spoken notes. It does
+not apply to code, Mermaid source or file paths.
+
 - **One idea per slide.** If a slide needs "and", it is two slides.
 - **Start with a `title` slide.** Name the plan and say why it exists in one or
   two sentences.

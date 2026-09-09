@@ -206,6 +206,26 @@ denied instead. Set a spend ceiling per run in Settings.
 
 The app is not sandboxed, because it launches the `claude` binary.
 
+## Plans are written in Simplified Technical English
+
+Plans are read aloud and read on a screen, so the words have to be plain. Claude
+is told to follow ASD-STE100 — short sentences, active voice, simple present
+tense, one idea per sentence, and the same word for the same thing throughout.
+
+Most of that standard needs judgement, and a bad automatic check is worse than
+none. Sentence length does not: the standard sets hard limits, and a machine can
+count words exactly. So `present_plan` and `revise_plan` count them and hand the
+findings back:
+
+```
+2 sentence(s) are longer than Simplified Technical English allows.
+  - Length check · notes: 29 words, limit 25 — "This narration runs on and on…"
+  - Steps · bullet 1: 26 words, limit 20 — "Write the store and then watch…"
+```
+
+Instructions get 20 words, descriptions 25. Code, Mermaid source and file paths
+are not prose and are never checked.
+
 ## Comments survive rewrites
 
 A comment stores the text it points at, never a character offset. After a

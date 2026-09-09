@@ -103,15 +103,22 @@ final class ClaudeSession {
 
             \(request)
 
-            The project is at \(projectPath). Read whatever you need there first —             the plan should name real files and fit how the code actually works,             not describe it in the abstract.
+            The project is at \(projectPath). Read whatever you need there first. \
+            The plan must name real files and fit how the code actually works.
 
-            Then call present_plan with project set to \(projectPath). Author it for             someone watching and listening:
+            Then call present_plan with project set to \(projectPath). Author it for \
+            someone who watches and listens:
 
             - One idea per slide, starting with a title slide.
             - Three to six bullets on a bullets slide, never more.
             - A diagram slide with Mermaid for how the pieces fit together.
             - A files slide naming the paths you would change.
             - notes on every slide, written as spoken prose, since they are read aloud.
+
+            Write everything in Simplified Technical English (ASD-STE100): short \
+            sentences, 20 words for an instruction and 25 for a description, active \
+            voice, simple present tense, one idea per sentence, and the same word for \
+            the same thing throughout. No idioms and no metaphors.
 
             Do not edit any files. This is a plan, not an implementation.
             """
