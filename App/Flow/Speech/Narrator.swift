@@ -42,6 +42,8 @@ final class Narrator {
     private let player = AVAudioPlayerNode()
     private let kokoro: KokoroSpeechEngine
     private let system = SystemSpeechEngine()
+    private let paths: FlowPaths
+    private var currentPlanID: UUID?
 
     /// `log show --predicate 'subsystem == "com.flow.Flow"'` says which engine
     /// is really speaking, which the status line alone cannot prove.
@@ -59,6 +61,7 @@ final class Narrator {
     private var activity: NSObjectProtocol?
 
     init(paths: FlowPaths = .default) {
+        self.paths = paths
         kokoro = KokoroSpeechEngine(cacheDirectory: paths.models)
         engineNode.attach(player)
     }
@@ -97,14 +100,22 @@ final class Narrator {
     /// The next slide is only started once this one is fully synthesised.
     /// Running both at once makes them share the GPU, and the slide actually
     /// being spoken then falls behind its own playback.
-    func speak(slide: Slide, next: Slide?) {
+    func speak(slide: Slide, next: Slide?, planID: UUID) {
         guard enabled else { return }
         beginActivity()
         currentSlideID = slide.id
+        currentPlanID = planID
         Task {
-            await play(slide: slide)
-            if let next, currentSlideID == slide.id { prefetch(next) }
+            await play(slide: slide, planID: planID)
+            if let next, currentSlideID == slide.id { prefetch(next, planID: planID) }
         }
+    }
+
+    /// Drops cached audio for narration a revision removed.
+    func pruneCache(for plan: Plan) {
+        guard let cache = SpeechCache(planID: plan.id, paths: paths) else { return }
+        let texts = plan.slides.flatMap { Self.chunks(in: $0.narration) }
+        cache.prune(keeping: texts, voice: voice, speed: speed)
     }
 
     func stop() {
@@ -135,25 +146,25 @@ final class Narrator {
     /// Speaks a slide, starting as soon as its first sentence is ready rather
     /// than waiting for the whole thing. On a five second slide this is the
     /// difference between speaking after about one second and after four.
-    private func play(slide: Slide) async {
+    private func play(slide: Slide, planID: UUID) async {
         if let chunks = cache[slide.id] {
             schedule(chunks, for: slide.id)
             return
         }
 
-        let sentences = Self.sentences(in: slide.narration)
-        guard !sentences.isEmpty else { return }
+        let pieces = Self.chunks(in: slide.narration)
+        guard !pieces.isEmpty else { return }
 
         var produced: [SpeechAudio] = []
         var started = false
 
-        for (index, sentence) in sentences.enumerated() {
-            guard let audio = await synthesize(sentence) else { continue }
+        for (index, piece) in pieces.enumerated() {
+            guard let audio = await synthesize(piece, planID: planID) else { continue }
             // The user may have advanced while this sentence was synthesising.
             guard currentSlideID == slide.id, enabled else { return }
 
             produced.append(audio)
-            let isLast = index == sentences.count - 1
+            let isLast = index == pieces.count - 1
             if !started {
                 started = true
                 player.stop()
@@ -197,8 +208,22 @@ final class Narrator {
         }
     }
 
-    /// Splits narration into sentences. Short leading sentences are what make
-    /// the first word arrive quickly.
+    /// Splits narration into at most two pieces: the first sentence, then
+    /// everything else.
+    ///
+    /// Synthesis costs about a second of fixed overhead per call and then runs
+    /// at roughly five times real time, so every extra piece is expensive.
+    /// Splitting off the first sentence gets the first word out in about a
+    /// second; splitting the rest as well would only pay the overhead again.
+    static func chunks(in text: String) -> [String] {
+        let parts = sentences(in: text)
+        guard parts.count > 1 else { return parts }
+        // Only worth splitting when the opener is short enough to be quick.
+        guard parts[0].count <= 120 else { return [text] }
+        return [parts[0], parts.dropFirst().joined(separator: " ")]
+    }
+
+    /// Splits narration into sentences.
     static func sentences(in text: String) -> [String] {
         var out: [String] = []
         var current = ""
@@ -231,7 +256,15 @@ final class Narrator {
 
     /// Synthesises one sentence, falling back to the system voice rather than
     /// going silent.
-    private func synthesize(_ text: String) async -> SpeechAudio? {
+    private func synthesize(_ text: String, planID: UUID) async -> SpeechAudio? {
+        // A plan presented a second time, or a slide a revision did not touch,
+        // costs nothing at all.
+        let cache = SpeechCache(planID: planID, paths: paths)
+        if let cached = cache?.load(text: text, voice: voice, speed: speed) {
+            log.info("Cached: \(Double(cached.samples.count) / cached.sampleRate, format: .fixed(precision: 1))s of audio, no synthesis")
+            return cached
+        }
+
         let useKokoro = choice == .kokoro && isKokoroReady
         let kokoro = self.kokoro
         let system = self.system
@@ -254,6 +287,7 @@ final class Narrator {
                 audio = try? await system.synthesize(text)
             }
             if let audio {
+                cache?.save(audio, text: text, voice: voice, speed: speed)
                 let took = started.duration(to: .now)
                 let millis = took.components.seconds * 1000
                     + Int64(took.components.attoseconds / 1_000_000_000_000_000)
@@ -266,13 +300,13 @@ final class Narrator {
 
     /// Synthesises the next slide in the background, so advancing to it starts
     /// speaking at once.
-    private func prefetch(_ slide: Slide) {
+    private func prefetch(_ slide: Slide, planID: UUID) {
         guard cache[slide.id] == nil, inFlight[slide.id] == nil else { return }
         inFlight[slide.id] = Task { [weak self] in
             guard let self else { return [] }
             var chunks: [SpeechAudio] = []
-            for sentence in Self.sentences(in: slide.narration) {
-                guard let audio = await self.synthesize(sentence) else { continue }
+            for piece in Self.chunks(in: slide.narration) {
+                guard let audio = await self.synthesize(piece, planID: planID) else { continue }
                 chunks.append(audio)
             }
             self.inFlight[slide.id] = nil

@@ -42,7 +42,10 @@ struct PresenterView: View {
         .focusable()
         .focusEffectDisabled()
         .onKeyPress(action: handle)
-        .onAppear { speakCurrent() }
+        .onAppear {
+            narrator.pruneCache(for: plan)
+            speakCurrent()
+        }
         .onChange(of: slideIndex) { speakCurrent() }
         .sheet(item: $pendingComment) { pending in
             CommentComposer(pending: pending) { text in
@@ -235,7 +238,7 @@ struct PresenterView: View {
     }
 
     private func speakCurrent() {
-        narrator.speak(slide: slide, next: nextSlide)
+        narrator.speak(slide: slide, next: nextSlide, planID: plan.id)
     }
 }
 
