@@ -78,17 +78,21 @@ final class ClaudeSession {
     /// conversation on later rounds, so Claude remembers what it already
     /// decided.
     func revise(plan: Plan, openComments: Int) {
+        let noun = plan.purpose == .explanation ? "question" : "comment"
+        let subject = plan.purpose == .explanation ? "Explanation" : "Plan"
         let prompt = """
-            Plan \(plan.id.uuidString) in Flow has \(openComments) open comment\(openComments == 1 ? "" : "s") \
+            \(subject) \(plan.id.uuidString) in Flow has \(openComments) open \(noun)\(openComments == 1 ? "" : "s") \
             from the user.
 
             1. Call get_comments to read them. Each one quotes the exact text or diagram node it points at.
-            2. Treat every comment as a change request. Read the project files you need to answer it well.
+            2. Treat every \(noun) as a change request. Read the project files you need to answer it well.
             3. Call revise_plan with the COMPLETE new slide list, not only the slides you changed.
-            4. Call resolve_comments with one line per comment saying what you changed.
+            4. Call resolve_comments with one line per \(noun) saying what you changed.
 
-            If you disagree with a comment, say so in its reply and pass keep_open: true instead of \
-            changing the plan. Never leave a comment unanswered.
+            If you disagree with a \(noun), say so in its reply and pass keep_open: true instead of \
+            changing the plan. Never leave a \(noun) unanswered.
+
+            \(Self.narrationRule)
             """
         // Revising rewrites the plan, never the code.
         send(prompt, planID: plan.id, workingDirectory: plan.project, access: .planning)
@@ -99,7 +103,7 @@ final class ClaudeSession {
     /// plan appears in the library.
     func createPlan(request: String, projectPath: String) {
         let prompt = """
-            Write a plan for this, and present it in Flow.
+            Write a plan for this change, and present it in Flow.
 
             \(request)
 
@@ -110,26 +114,86 @@ final class ClaudeSession {
             someone who watches and listens:
 
             - One idea per slide, starting with a title slide.
-            - Three to six bullets on a bullets slide, never more.
-            - A diagram slide with Mermaid for how the pieces fit together.
-            - A files slide naming the paths you would change.
-            - notes on every slide, written as spoken prose, since they are read aloud.
+            - Three to five bullets on a bullets slide, never more.
+            - Two diagram slides: the flow today, then the flow after the change.
+            - The same Mermaid node ids in both diagrams.
+            - diagramSteps on every diagram slide, to walk it node by node.
+            - A code slide with one sample of the change, 20 lines at most.
+            - A files slide naming the paths you change. Say which paths are new files.
 
-            Write everything in Simplified Technical English (ASD-STE100): short \
-            sentences, 20 words for an instruction and 25 for a description, active \
-            voice, simple present tense, one idea per sentence, and the same word for \
-            the same thing throughout. No idioms and no metaphors.
+            \(Self.narrationRule)
+
+            Name the real files, types and functions the change touches. A plan that \
+            only describes intent is hard to check.
+
+            \(Self.simplifiedEnglishRule)
 
             Do not edit any files. This is a plan, not an implementation.
             """
         send(prompt, planID: nil, workingDirectory: projectPath, access: .planning)
     }
 
+    /// Asks Claude to explain how something works, and to present the answer in
+    /// Flow. The answer is a document in the same library, with a different
+    /// purpose: it describes the code that exists, and asks for no change.
+    func explain(request: String, projectPath: String) {
+        let prompt = """
+            Explain this, and present the explanation in Flow.
+
+            \(request)
+
+            The project is at \(projectPath). Read the code that answers the question \
+            first. Explain what the code does today. Do not propose a change.
+
+            Then call explain_in_flow with project set to \(projectPath). Author it for \
+            someone who watches and listens:
+
+            - One idea per slide, starting with a title slide that names the question.
+            - Three to five bullets on a bullets slide, never more.
+            - A diagram slide for the parts and the calls between them.
+            - A stable, meaningful id on every Mermaid node.
+            - diagramSteps on every diagram slide, to walk it node by node.
+            - A code slide with the real function or type, 20 lines at most.
+            - A files slide naming the files that hold the concept.
+
+            \(Self.narrationRule)
+
+            \(Self.simplifiedEnglishRule)
+
+            Do not edit any files. This is an explanation, not a change.
+            """
+        send(prompt, planID: nil, workingDirectory: projectPath, access: .planning)
+    }
+
+    /// The rule that keeps the voice and the screen together. The same wording
+    /// lives in SKILL.md and in the MCP tool descriptions.
+    private static let narrationRule = """
+        Match the narration to the slide. A bullet is a short phrase of 8 words \
+        at most. It names the point and stops. Write one stepNotes line for \
+        every bullet, in the same order. Open each line with that bullet's own \
+        words, then add one sentence the bullet does not say. Flow speaks line i \
+        as it reveals bullet i, so the reader hears what they read. Walk a \
+        diagram the same way with diagramSteps. Keep notes for the title, prose \
+        and code slides, which reveal at once.
+        """
+
+    /// The same wording in every prompt, so the words do not drift apart.
+    private static let simplifiedEnglishRule = """
+        Write everything in Simplified Technical English (ASD-STE100): short \
+        sentences, 20 words for an instruction and 25 for a description, active \
+        voice, simple present tense, one idea per sentence, and the same word for \
+        the same thing throughout. No idioms and no metaphors.
+        """
+
     /// Builds the plan, in the project it belongs to.
     ///
     /// This is the only path that may change the user's files, and it runs only
     /// when they press Build.
     func build(plan: Plan) {
+        guard plan.purpose == .change else {
+            fail("This is an explanation, not a plan for a change, so there is nothing to build.")
+            return
+        }
         guard let project = plan.project, FileManager.default.fileExists(atPath: project) else {
             fail("This plan has no project directory on this machine, so there is nothing to build.")
             return
@@ -329,6 +393,8 @@ final class ClaudeSession {
         case "mcp__flow__revise_plan": return "Rewriting the slides"
         case "mcp__flow__resolve_comments": return "Replying to your comments"
         case "mcp__flow__get_plan": return "Reading the plan"
+        case "mcp__flow__present_plan": return "Writing the slides"
+        case "mcp__flow__explain_in_flow": return "Writing the explanation"
         case "mcp__flow__list_plans": return "Looking through your plans"
         case "Read": return "Reading your code"
         case "Grep", "Glob": return "Searching your code"

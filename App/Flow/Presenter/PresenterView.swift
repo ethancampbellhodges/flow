@@ -17,10 +17,18 @@ struct PresenterView: View {
     @State private var showComments = false
     @State private var pendingComment: PendingComment?
     @State private var autoAdvance = false
+    /// Moves past a reveal that says nothing, so auto-advance does not stall on
+    /// a slide written before every step had its own line.
+    @State private var silentStep: Task<Void, Never>?
 
     private var slide: Slide { plan.slides[min(slideIndex, plan.slides.count - 1)] }
-    private var nextSlide: Slide? {
-        slideIndex + 1 < plan.slides.count ? plan.slides[slideIndex + 1] : nil
+
+    /// The reveal that follows the current one: the next step of this slide, or
+    /// the first step of the next slide. The narrator synthesises it early.
+    private var nextStep: (slide: Slide, step: Int)? {
+        if revealIndex + 1 < slide.revealCount { return (slide, revealIndex + 1) }
+        guard slideIndex + 1 < plan.slides.count else { return nil }
+        return (plan.slides[slideIndex + 1], 0)
     }
     private var changes: [UUID: SlideChange] { library.changes(in: plan) }
 
@@ -46,7 +54,10 @@ struct PresenterView: View {
             narrator.pruneCache(for: plan)
             speakCurrent()
         }
+        // Every reveal speaks its own line, so the voice never runs ahead of
+        // the screen.
         .onChange(of: slideIndex) { speakCurrent() }
+        .onChange(of: revealIndex) { speakCurrent() }
         .sheet(item: $pendingComment) { pending in
             CommentComposer(pending: pending) { text in
                 library.addComment(pending.makeComment(text: text, plan: plan))
@@ -55,6 +66,7 @@ struct PresenterView: View {
                 pendingComment = nil
             }
         }
+        .onDisappear { silentStep?.cancel() }
         .onChange(of: narrator.isSpeaking) { wasSpeaking, isSpeaking in
             // Auto-advance only when narration actually finished.
             if autoAdvance, wasSpeaking, !isSpeaking { advance() }
@@ -238,8 +250,22 @@ struct PresenterView: View {
     }
 
     private func speakCurrent() {
-        narrator.speak(slide: slide, next: nextSlide, planID: plan.id)
+        silentStep?.cancel()
+        narrator.speak(slide: slide, step: revealIndex, next: nextStep, planID: plan.id)
+        guard slide.narration(atStep: revealIndex) == nil else { return }
+        // Nothing to say here, so no speech ever ends and the auto-advance hook
+        // never fires. Hold the reveal for a beat, then move on.
+        let held = (slideIndex, revealIndex)
+        silentStep = Task {
+            try? await Task.sleep(for: .seconds(Self.silentStepPause))
+            guard !Task.isCancelled, autoAdvance,
+                  (slideIndex, revealIndex) == held else { return }
+            advance()
+        }
     }
+
+    /// How long a reveal with no narration stays on screen under auto-advance.
+    private static let silentStepPause = 2.5
 }
 
 /// A comment the user started but has not written yet.

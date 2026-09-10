@@ -10,6 +10,7 @@ public enum PlanMarkdown {
         var out = "# \(plan.title)\n\n"
         if let summary = plan.summary { out += "\(summary)\n\n" }
 
+        out += "- Kind: \(plan.purpose.rawValue)\n"
         out += "- Version: \(plan.version)\n"
         out += "- Created: \(stamp(plan.createdAt))\n"
         out += "- Updated: \(stamp(plan.updatedAt))\n"
@@ -21,11 +22,17 @@ public enum PlanMarkdown {
             out += "## \(index + 1). \(slide.title)\n\n"
             if let body = slide.body { out += "\(body)\n\n" }
             if let bullets = slide.bullets, !bullets.isEmpty {
-                for bullet in bullets { out += "- \(bullet)\n" }
+                for (item, bullet) in bullets.enumerated() {
+                    out += "- \(bullet)\n"
+                    if let line = slide.stepNotes?[safe: item] { out += "  > \(line)\n" }
+                }
                 out += "\n"
             }
             if let files = slide.files, !files.isEmpty {
-                for path in files { out += "- `\(path)`\n" }
+                for (item, path) in files.enumerated() {
+                    out += "- `\(path)`\n"
+                    if let line = slide.stepNotes?[safe: item] { out += "  > \(line)\n" }
+                }
                 out += "\n"
             }
             if let code = slide.code {
@@ -33,6 +40,13 @@ public enum PlanMarkdown {
             }
             if let mermaid = slide.mermaid {
                 out += "```mermaid\n\(mermaid)\n```\n\n"
+            }
+            if let steps = slide.diagramSteps, !steps.isEmpty {
+                for step in steps {
+                    out += "- \(step.nodes.joined(separator: ", "))\n"
+                    if let line = step.notes { out += "  > \(line)\n" }
+                }
+                out += "\n"
             }
             if let notes = slide.notes {
                 out += "> \(notes)\n\n"
@@ -45,5 +59,12 @@ public enum PlanMarkdown {
         let formatter = ISO8601DateFormatter()
         formatter.formatOptions = [.withInternetDateTime]
         return formatter.string(from: date)
+    }
+}
+
+extension Array {
+    /// Nil rather than a crash when a spoken line is missing for an item.
+    subscript(safe index: Int) -> Element? {
+        indices.contains(index) ? self[index] : nil
     }
 }

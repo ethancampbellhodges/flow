@@ -60,8 +60,10 @@ struct CommentSidebar: View {
             Button {
                 session.revise(plan: plan, openComments: open)
             } label: {
-                Label("Send \(open) comment\(open == 1 ? "" : "s") to Claude",
-                      systemImage: "arrow.triangle.2.circlepath")
+                let noun = plan.purpose == .explanation ? "question" : "comment"
+                Label("Send \(open) \(noun)\(open == 1 ? "" : "s") to Claude",
+                      systemImage: plan.purpose == .explanation
+                          ? "questionmark.bubble" : "arrow.triangle.2.circlepath")
                     .frame(maxWidth: .infinity)
             }
             .buttonStyle(.borderedProminent)

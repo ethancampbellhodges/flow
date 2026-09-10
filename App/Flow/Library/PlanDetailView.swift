@@ -49,6 +49,9 @@ struct PlanDetailView: View {
                 Text(summary).font(.title3).foregroundStyle(.secondary)
             }
             HStack(spacing: 8) {
+                if plan.purpose == .explanation {
+                    Label("Explanation", systemImage: "lightbulb")
+                }
                 Label("\(plan.slides.count) slides", systemImage: "rectangle.stack")
                 if plan.version > 1 {
                     Label("Version \(plan.version)", systemImage: "clock.arrow.circlepath")
@@ -64,7 +67,11 @@ struct PlanDetailView: View {
                 Button("Present", systemImage: "play.fill", action: onPresent)
                     .buttonStyle(.borderedProminent)
                 reviseButton
-                implementButton
+                // An explanation describes code that exists, so there is
+                // nothing to build.
+                if plan.purpose == .change {
+                    implementButton
+                }
             }
             .padding(.top, 4)
         }
@@ -72,19 +79,27 @@ struct PlanDetailView: View {
 
     /// Sends the user's comments into Flow's own Claude session. No clipboard,
     /// no switching to the terminal.
+    ///
+    /// On an explanation the same loop answers questions, so the button says
+    /// what it does there.
     private var reviseButton: some View {
-        Button {
+        let explaining = plan.purpose == .explanation
+        let noun = explaining ? "question" : "comment"
+        let idle = explaining ? "Answer My Questions" : "Revise"
+        return Button {
             session.revise(plan: plan, openComments: openComments)
         } label: {
             Label(
-                openComments > 0 ? "Revise with \(openComments) comment\(openComments == 1 ? "" : "s")" : "Revise",
-                systemImage: "arrow.triangle.2.circlepath"
+                openComments > 0
+                    ? "\(explaining ? "Answer" : "Revise with") \(openComments) \(noun)\(openComments == 1 ? "" : "s")"
+                    : idle,
+                systemImage: explaining ? "questionmark.bubble" : "arrow.triangle.2.circlepath"
             )
         }
         .disabled(openComments == 0 || session.isRunning)
         .help(openComments == 0
-              ? "Add a comment to a slide first."
-              : "Ask Claude to revise this plan from your comments.")
+              ? "Pin a \(noun) to a slide first."
+              : "Ask Claude to \(explaining ? "answer your questions" : "revise this plan from your comments").")
     }
 
     /// Builds the plan in Flow itself. This is the one action that lets Flow

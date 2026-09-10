@@ -2,11 +2,12 @@ import SwiftUI
 import FlowCore
 import AppKit
 
-/// Asks Claude for a new plan, without leaving Flow.
+/// Asks Claude for a new plan, or for an explanation, without leaving Flow.
 ///
 /// This is what lets Flow be used to plan changes to itself: describe the
 /// change, pick the project, and the finished plan appears in the library and
-/// opens in the presenter.
+/// opens in the presenter. Explain mode asks the same session a question about
+/// the code instead.
 struct NewPlanView: View {
 
     @Environment(ClaudeSession.self) private var session
@@ -17,9 +18,15 @@ struct NewPlanView: View {
     @AppStorage("newPlan.projectPath") private var projectPath = ""
     @AppStorage("newPlan.recentProjects") private var recentsRaw = ""
 
+    /// Remembered too, since a person tends to do several of one kind.
+    @AppStorage("newPlan.kind") private var kindRaw = PlanKind.change.rawValue
+
     @State private var request = ""
     @State private var sent = false
     @FocusState private var focused: Bool
+
+    private var kind: PlanKind { PlanKind(rawValue: kindRaw) ?? .change }
+    private var explaining: Bool { kind == .explanation }
 
     private var recents: [String] {
         recentsRaw.split(separator: "\n").map(String.init).filter { !$0.isEmpty }
@@ -34,6 +41,7 @@ struct NewPlanView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             header
+            modeRow
             projectRow
             editor
             if sent { AgentActivityView() }
@@ -54,11 +62,25 @@ struct NewPlanView: View {
 
     private var header: some View {
         VStack(alignment: .leading, spacing: 4) {
-            Text("New Plan").font(.title2.weight(.semibold))
-            Text("Describe the change. Claude reads the project, writes the plan, and presents it here.")
+            Text(explaining ? "New Explanation" : "New Plan").font(.title2.weight(.semibold))
+            Text(explaining
+                 ? "Ask a question. Claude reads the project, writes the explanation, and presents it here."
+                 : "Describe the change. Claude reads the project, writes the plan, and presents it here.")
                 .font(.callout)
                 .foregroundStyle(.secondary)
         }
+    }
+
+    /// Plan a change, or explain what is already there.
+    private var modeRow: some View {
+        Picker("", selection: $kindRaw) {
+            Text("Plan a change").tag(PlanKind.change.rawValue)
+            Text("Explain the code").tag(PlanKind.explanation.rawValue)
+        }
+        .pickerStyle(.segmented)
+        .labelsHidden()
+        .disabled(sent)
+        .accessibilityLabel("What to make")
     }
 
     private var projectRow: some View {
@@ -95,7 +117,7 @@ struct NewPlanView: View {
             .disabled(sent)
             .overlay(alignment: .topLeading) {
                 if request.isEmpty {
-                    Text("What should change, and why?")
+                    Text(explaining ? "What do you want explained?" : "What should change, and why?")
                         .foregroundStyle(.tertiary)
                         .padding(.top, 8)
                         .padding(.leading, 5)
@@ -117,7 +139,7 @@ struct NewPlanView: View {
             }
             .keyboardShortcut(.escape, modifiers: [])
 
-            Button(sent ? "Working…" : "Create Plan") { create() }
+            Button(sent ? "Working…" : (explaining ? "Explain" : "Create Plan")) { create() }
                 .buttonStyle(.borderedProminent)
                 .keyboardShortcut(.return, modifiers: .command)
                 .disabled(!canSend)
@@ -130,10 +152,12 @@ struct NewPlanView: View {
         guard canSend else { return }
         remember(projectPath)
         sent = true
-        session.createPlan(
-            request: request.trimmingCharacters(in: .whitespacesAndNewlines),
-            projectPath: projectPath
-        )
+        let text = request.trimmingCharacters(in: .whitespacesAndNewlines)
+        if explaining {
+            session.explain(request: text, projectPath: projectPath)
+        } else {
+            session.createPlan(request: text, projectPath: projectPath)
+        }
     }
 
     private func chooseProject() {

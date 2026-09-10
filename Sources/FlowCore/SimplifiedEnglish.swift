@@ -48,6 +48,13 @@ public enum SimplifiedEnglish {
         if let notes = slide.notes {
             found += check(notes, slide: slide, field: "notes", limit: descriptionWordLimit)
         }
+        for (index, line) in (slide.stepNotes ?? []).enumerated() {
+            found += check(line, slide: slide, field: "stepNotes \(index + 1)", limit: descriptionWordLimit)
+        }
+        for (index, step) in (slide.diagramSteps ?? []).enumerated() {
+            guard let line = step.notes else { continue }
+            found += check(line, slide: slide, field: "diagramSteps \(index + 1)", limit: descriptionWordLimit)
+        }
         // Code and diagram source are not prose, and file paths are not
         // sentences, so none of them are checked.
         return found

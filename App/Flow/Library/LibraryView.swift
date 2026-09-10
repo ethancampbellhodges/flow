@@ -72,9 +72,16 @@ struct PlanRow: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 3) {
-            Text(plan.title)
-                .font(.body.weight(.medium))
-                .lineLimit(2)
+            HStack(spacing: 5) {
+                if plan.purpose == .explanation {
+                    Image(systemName: "lightbulb")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                Text(plan.title)
+                    .font(.body.weight(.medium))
+                    .lineLimit(2)
+            }
             HStack(spacing: 6) {
                 Text(plan.updatedAt, format: .relative(presentation: .named))
                 Text("·")
@@ -94,7 +101,8 @@ struct PlanRow: View {
     }
 
     private var accessibilityLabel: String {
-        var label = "\(plan.title), \(plan.slides.count) slides, version \(plan.version)"
+        var label = plan.purpose == .explanation ? "Explanation, " : ""
+        label += "\(plan.title), \(plan.slides.count) slides, version \(plan.version)"
         if openComments > 0 {
             label += ", \(openComments) open comment\(openComments == 1 ? "" : "s")"
         }

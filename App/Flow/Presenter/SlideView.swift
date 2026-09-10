@@ -57,6 +57,11 @@ struct SlideView: View {
                 MermaidView(
                     source: source,
                     commentedNodeIDs: commentedNodeIDs,
+                    steps: slide.diagramSteps ?? [],
+                    revealIndex: revealIndex,
+                    // The diagram text used to sit at a fixed 16px while the
+                    // rest of the slide scaled. Now it scales with it.
+                    fontSize: baseFontSize * 0.38,
                     onNodeClick: onCommentOnMermaidNode
                 )
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -78,36 +83,37 @@ struct SlideView: View {
         }
     }
 
+    /// Every item holds its place from the start. Hiding an item instead of
+    /// dropping it keeps the block from growing downward and moving the text a
+    /// person is reading.
     private var bullets: some View {
         VStack(alignment: .leading, spacing: 16) {
             ForEach(Array((slide.bullets ?? []).enumerated()), id: \.offset) { index, bullet in
-                if index <= revealIndex {
-                    HStack(alignment: .top, spacing: 12) {
-                        Circle()
-                            .fill(.tertiary)
-                            .frame(width: 8, height: 8)
-                            .padding(.top, baseFontSize * 0.28)
-                        Text(markdown: bullet)
-                            .font(.system(size: baseFontSize * 0.62))
-                            .textSelection(.enabled)
-                        if commentCount(forBullet: index) > 0 {
-                            CommentBadge(count: commentCount(forBullet: index))
-                        }
-                        Spacer(minLength: 0)
-                        // Keyboard users reach this through ⌘⇧M; the button is
-                        // for pointer users and stays out of the way.
-                        Button {
-                            onCommentOnBullet(index, bullet)
-                        } label: {
-                            Image(systemName: "bubble.left")
-                        }
-                        .buttonStyle(.borderless)
-                        .foregroundStyle(.tertiary)
-                        .help("Comment on this point")
-                        .accessibilityLabel("Comment on point \(index + 1)")
+                HStack(alignment: .top, spacing: 12) {
+                    Circle()
+                        .fill(.tertiary)
+                        .frame(width: 8, height: 8)
+                        .padding(.top, baseFontSize * 0.28)
+                    Text(markdown: bullet)
+                        .font(.system(size: baseFontSize * 0.62))
+                        .textSelection(.enabled)
+                    if commentCount(forBullet: index) > 0 {
+                        CommentBadge(count: commentCount(forBullet: index))
                     }
-                    .transition(reduceMotion ? .opacity : .opacity.combined(with: .offset(y: 8)))
+                    Spacer(minLength: 0)
+                    // Keyboard users reach this through ⌘⇧M; the button is
+                    // for pointer users and stays out of the way.
+                    Button {
+                        onCommentOnBullet(index, bullet)
+                    } label: {
+                        Image(systemName: "bubble.left")
+                    }
+                    .buttonStyle(.borderless)
+                    .foregroundStyle(.tertiary)
+                    .help("Comment on this point")
+                    .accessibilityLabel("Comment on point \(index + 1)")
                 }
+                .modifier(Reveal(index: index, revealIndex: revealIndex, offset: reduceMotion ? 0 : 8))
             }
         }
     }
@@ -115,15 +121,14 @@ struct SlideView: View {
     private var files: some View {
         VStack(alignment: .leading, spacing: 10) {
             ForEach(Array((slide.files ?? []).enumerated()), id: \.offset) { index, path in
-                if index <= revealIndex {
-                    HStack(spacing: 10) {
-                        Image(systemName: "doc.text").foregroundStyle(.secondary)
-                        Text(path)
-                            .font(.system(size: baseFontSize * 0.44, design: .monospaced))
-                            .textSelection(.enabled)
-                    }
-                    .transition(reduceMotion ? .opacity : .opacity.combined(with: .offset(y: 8)))
+                HStack(spacing: 10) {
+                    Image(systemName: "doc.text").foregroundStyle(.secondary)
+                    Text(path)
+                        .font(.system(size: baseFontSize * 0.44, design: .monospaced))
+                        .textSelection(.enabled)
+                    Spacer(minLength: 0)
                 }
+                .modifier(Reveal(index: index, revealIndex: revealIndex, offset: reduceMotion ? 0 : 6))
             }
         }
     }
@@ -140,6 +145,30 @@ struct SlideView: View {
             if case .bullet(let bulletIndex, _) = comment.anchor { return bulletIndex == index }
             return false
         }.count
+    }
+}
+
+/// Shows where the voice is. The current item is bright, the ones already
+/// spoken are dim, and the ones still to come hold their space but stay
+/// invisible.
+private struct Reveal: ViewModifier {
+    let index: Int
+    let revealIndex: Int
+    /// How far an item rises as it appears. Zero when Reduce Motion is on.
+    let offset: CGFloat
+
+    private var opacity: Double {
+        if index > revealIndex { return 0 }
+        return index == revealIndex ? 1 : 0.45
+    }
+
+    func body(content: Content) -> some View {
+        content
+            .opacity(opacity)
+            .offset(y: index > revealIndex ? offset : 0)
+            // An invisible item must not take clicks or a VoiceOver stop.
+            .allowsHitTesting(index <= revealIndex)
+            .accessibilityHidden(index > revealIndex)
     }
 }
 

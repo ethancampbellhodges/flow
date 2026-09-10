@@ -49,6 +49,51 @@ func makePlan(title: String = "Test plan") -> Plan {
         }
     }
 
+    /// Every `plan.json` written before `kind` existed must still load, and
+    /// must read as a change plan.
+    @Test func loadsAPlanWrittenWithoutAKind() throws {
+        try withTemporaryFlowHome { paths in
+            let store = PlanStore(paths: paths)
+            let json = """
+                {
+                  "id": "\(UUID().uuidString)",
+                  "title": "Written by an older build",
+                  "createdAt": "2026-01-02T03:04:05.000Z",
+                  "updatedAt": "2026-01-02T03:04:05.000Z",
+                  "version": 1,
+                  "tags": [],
+                  "slides": [
+                    { "id": "\(UUID().uuidString)", "title": "Overview", "kind": "title", "body": "Why." }
+                  ]
+                }
+                """
+            let file = paths.root.appendingPathComponent("old-plan.json")
+            try Data(json.utf8).write(to: file)
+
+            let loaded = try store.load(from: file)
+
+            #expect(loaded.kind == nil)
+            #expect(loaded.purpose == .change)
+            #expect(loaded.title == "Written by an older build")
+        }
+    }
+
+    /// An explanation keeps its kind through a write and a revision.
+    @Test func keepsTheKindThroughARevision() throws {
+        try withTemporaryFlowHome { paths in
+            let store = PlanStore(paths: paths)
+            var plan = makePlan(title: "How it works")
+            plan.kind = .explanation
+            try store.create(plan)
+
+            let reloaded = try store.load(id: plan.id)
+            #expect(reloaded.purpose == .explanation)
+
+            let revised = try store.revise(id: plan.id, slides: plan.slides)
+            #expect(revised.purpose == .explanation)
+        }
+    }
+
     /// Two plans written inside the same second must still sort correctly,
     /// which is why the stored timestamps keep fractional seconds.
     @Test func keepsSubSecondOrdering() throws {
@@ -214,6 +259,74 @@ func makePlan(title: String = "Test plan") -> Plan {
 
         let bare = Slide(title: "Just a title", kind: .title)
         #expect(bare.narration == "Just a title")
+    }
+
+    /// A plan written before the per-step narration existed must still load and
+    /// still present, with one spoken passage per slide.
+    @Test func loadsAPlanWrittenWithoutStepNotes() throws {
+        try withTemporaryFlowHome { paths in
+            let store = PlanStore(paths: paths)
+            let json = """
+                {
+                  "id": "\(UUID().uuidString)",
+                  "title": "Written by an older build",
+                  "createdAt": "2026-01-02T03:04:05.000Z",
+                  "updatedAt": "2026-01-02T03:04:05.000Z",
+                  "version": 1,
+                  "tags": [],
+                  "slides": [
+                    {
+                      "id": "\(UUID().uuidString)",
+                      "title": "Three steps",
+                      "kind": "bullets",
+                      "bullets": ["One", "Two"],
+                      "notes": "The app does one thing, then the other."
+                    }
+                  ]
+                }
+                """
+            let file = paths.root.appendingPathComponent("older-plan.json")
+            try Data(json.utf8).write(to: file)
+
+            let slide = try store.load(from: file).slides[0]
+
+            #expect(slide.stepNotes == nil)
+            #expect(slide.diagramSteps == nil)
+            #expect(slide.revealCount == 2)
+            #expect(slide.narration(atStep: 0) == "The app does one thing, then the other.")
+            #expect(slide.narration(atStep: 1) == nil)
+        }
+    }
+
+    @Test func roundTripsStepNotesAndDiagramSteps() throws {
+        try withTemporaryFlowHome { paths in
+            let store = PlanStore(paths: paths)
+            let plan = Plan(
+                kind: .change,
+                title: "Sync the narration",
+                slides: [
+                    Slide(
+                        title: "Three steps",
+                        kind: .bullets,
+                        bullets: ["Pin a comment"],
+                        stepNotes: ["Pin a comment first."]
+                    ),
+                    Slide(
+                        title: "Today",
+                        kind: .diagram,
+                        mermaid: "graph LR\n  app[App] --> plans[(plans)]",
+                        diagramSteps: [DiagramStep(nodes: ["app"], notes: "The app reads the plan.")]
+                    ),
+                ]
+            )
+            try store.create(plan)
+
+            let loaded = try store.load(id: plan.id)
+
+            #expect(loaded.slides[0].stepNotes == ["Pin a comment first."])
+            #expect(loaded.slides[1].diagramSteps?.first?.nodes == ["app"])
+            #expect(loaded.slides[1].diagramSteps?.first?.notes == "The app reads the plan.")
+        }
     }
 }
 

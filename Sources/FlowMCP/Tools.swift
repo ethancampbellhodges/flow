@@ -12,7 +12,7 @@ enum FlowTools {
     // MARK: Schemas
 
     static var all: [Tool] {
-        [presentPlan, revisePlan, listPlans, getPlan, getComments, resolveComments, deletePlan]
+        [presentPlan, explainInFlow, revisePlan, listPlans, getPlan, getComments, resolveComments, deletePlan]
     }
 
     private static let slideSchema: Value = .object([
@@ -35,7 +35,7 @@ enum FlowTools {
             "bullets": .object([
                 "type": .string("array"),
                 "items": .object(["type": .string("string")]),
-                "description": .string("Revealed one at a time. Three to six items. Each is an instruction: start with the verb, 20 words at most, active voice."),
+                "description": .string("Revealed one at a time. Three to five items. Each is a short phrase that names the point, 8 words at most. It is not a sentence and it does not explain itself. The matching stepNotes line does that."),
             ]),
             "mermaid": .object([
                 "type": .string("string"),
@@ -56,24 +56,39 @@ enum FlowTools {
             ]),
             "notes": .object([
                 "type": .string("string"),
-                "description": .string("Spoken narration, read aloud by the app. Write flowing prose, not a copy of the bullets. Two or three sentences, 25 words each at most, active voice, simple present tense."),
+                "description": .string("Spoken narration for a slide that reveals at once: title, prose and code. Two or three sentences, 25 words each at most, active voice, simple present tense. On a bullets, files or diagram slide, write stepNotes or diagramSteps instead."),
+            ]),
+            "stepNotes": .object([
+                "type": .string("array"),
+                "items": .object(["type": .string("string")]),
+                "description": .string("One spoken line per bullet or file, in the same order. The app speaks line i as it reveals item i, so the voice and the screen stay together. Open each line with the words of its own bullet. Then add one sentence the bullet does not say. Never write a line that ignores or contradicts its bullet."),
+            ]),
+            "diagramSteps": .object([
+                "type": .string("array"),
+                "items": .object([
+                    "type": .string("object"),
+                    "required": .array([.string("nodes")]),
+                    "properties": .object([
+                        "nodes": .object([
+                            "type": .string("array"),
+                            "items": .object(["type": .string("string")]),
+                            "description": .string("Mermaid node ids this step highlights. Use the ids from the mermaid source."),
+                        ]),
+                        "notes": .object([
+                            "type": .string("string"),
+                            "description": .string("The spoken line for this step. One or two sentences."),
+                        ]),
+                    ]),
+                ]),
+                "description": .string("Walks a diagram one group of nodes at a time. Use with kind 'diagram'. Each step highlights its nodes, dims the rest, and speaks its line. Three to five steps."),
             ]),
         ]),
     ])
 
-    static let presentPlan = Tool(
-        name: "present_plan",
-        description: """
-            Show a plan in the Flow app as a slide presentation, and open it on screen. \
-            Use this after the user approves a plan, or when they ask to see, present, or \
-            hear a plan. Author one idea per slide.
-
-            Write all text in Simplified Technical English (ASD-STE100): short sentences \
-            (20 words for an instruction, 25 for a description), active voice, simple \
-            present tense, one idea per sentence, and the same word for the same thing \
-            every time. This tool checks sentence length and tells you what ran long.
-            """,
-        inputSchema: .object([
+    /// The arguments `present_plan` and `explain_in_flow` share. Both write the
+    /// same plan folder; only the purpose differs.
+    private static func documentSchema(slidesDescription: String) -> Value {
+        .object([
             "type": .string("object"),
             "required": .array([.string("title"), .string("slides")]),
             "properties": .object([
@@ -84,10 +99,81 @@ enum FlowTools {
                 "slides": .object([
                     "type": .string("array"),
                     "items": slideSchema,
-                    "description": .string("Ordered slides. Start with a 'title' slide."),
+                    "description": .string(slidesDescription),
                 ]),
             ]),
         ])
+    }
+
+    private static let simplifiedEnglishRule = """
+        Write all text in Simplified Technical English (ASD-STE100): short sentences \
+        (20 words for an instruction, 25 for a description), active voice, simple \
+        present tense, one idea per sentence, and the same word for the same thing \
+        every time. This tool checks sentence length and tells you what ran long.
+        """
+
+    /// The rule that keeps the voice and the screen together. The same wording
+    /// lives in SKILL.md and in ClaudeSession.swift.
+    private static let narrationRule = """
+        Match the narration to the slide. A bullet is a short phrase of 8 words at \
+        most. Its stepNotes line opens with that bullet's own words, then adds one \
+        sentence the bullet does not say. The app speaks line i as it reveals \
+        bullet i, so the reader hears what they read. A diagram slide walks its \
+        nodes the same way, through diagramSteps.
+        """
+
+    static let presentPlan = Tool(
+        name: "present_plan",
+        description: """
+            Show a plan for a change in the Flow app as a slide presentation, and open it \
+            on screen. Use this after the user approves a plan, or when they ask to see, \
+            present, or hear a plan. Author one idea per slide.
+
+            Name the real code. Read the project first, then:
+            - Name the files, the types and the functions the change touches.
+            - Add a 'files' slide with those paths. Say which paths are new files.
+            - Add a 'code' slide with one sample of the change, 20 lines at most.
+            - Add two 'diagram' slides: the flow today, then the flow after the change.
+            - Keep the same Mermaid node ids in both diagrams.
+            - Give every diagram slide diagramSteps that walk it node by node.
+
+            \(narrationRule)
+
+            \(simplifiedEnglishRule) It also checks the shape and reports what is missing.
+
+            To explain how existing code works, call explain_in_flow instead.
+            """,
+        inputSchema: documentSchema(
+            slidesDescription: "Ordered slides. Start with a 'title' slide."
+        )
+    )
+
+    static let explainInFlow = Tool(
+        name: "explain_in_flow",
+        description: """
+            Explain a concept in the Flow app as a slide presentation, and open it on \
+            screen. Use this when the user asks how something works, and an answer with a \
+            diagram and spoken narration beats terminal text.
+
+            An explanation describes code that already exists. It never says what to \
+            change. So:
+            - Open with a 'title' slide that names the question.
+            - Add a 'diagram' slide for the parts and the calls between them.
+            - Add a 'code' slide with the real function or type, 20 lines at most.
+            - Add a 'files' slide naming the files that hold the concept.
+            - Give every Mermaid node a stable id, so pinned comments stay anchored.
+            - Give every diagram slide diagramSteps that walk it node by node.
+
+            \(narrationRule)
+
+            The user can pin a question to any bullet or diagram node, then press Answer \
+            My Questions. You get those questions back through get_comments.
+
+            \(simplifiedEnglishRule) It also checks the shape and reports what is missing.
+            """,
+        inputSchema: documentSchema(
+            slidesDescription: "Ordered slides. Start with a 'title' slide that names the question."
+        )
     )
 
     static let revisePlan = Tool(
@@ -97,8 +183,11 @@ enum FlowTools {
             increments the version number, so the user can see what changed and can still \
             open the old one. Pass the COMPLETE new slide list, not only the changed slides.
 
+            \(narrationRule)
+
             Write all text in Simplified Technical English (ASD-STE100), as for \
-            present_plan. This tool checks sentence length and reports what ran long.
+            present_plan. This tool checks sentence length and reports what ran long. It \
+            also checks the shape and reports what is missing.
             """,
         inputSchema: .object([
             "type": .string("object"),
@@ -212,7 +301,8 @@ enum FlowTools {
         do {
             let args = arguments ?? [:]
             switch name {
-            case "present_plan": return try handlePresentPlan(args)
+            case "present_plan": return try handlePresentPlan(args, kind: .change)
+            case "explain_in_flow": return try handlePresentPlan(args, kind: .explanation)
             case "revise_plan": return try handleRevisePlan(args)
             case "list_plans": return handleListPlans(args)
             case "get_plan": return try handleGetPlan(args)
@@ -228,12 +318,13 @@ enum FlowTools {
 
     // MARK: Handlers
 
-    private static func handlePresentPlan(_ args: [String: Value]) throws -> CallTool.Result {
+    private static func handlePresentPlan(_ args: [String: Value], kind: PlanKind) throws -> CallTool.Result {
         guard let title = args["title"]?.stringValue, !title.isEmpty else {
             throw ToolError.missing("title")
         }
         let slides = try decodeSlides(args["slides"])
         let plan = Plan(
+            kind: kind,
             title: title,
             summary: args["summary"]?.stringValue,
             project: args["project"]?.stringValue,
@@ -243,17 +334,16 @@ enum FlowTools {
         let folder = try planStore.create(plan)
         try planStore.signalPresent(id: plan.id)
 
+        let button = plan.purpose == .explanation ? "Answer My Questions" : "Revise"
         var report = """
             Presenting "\(plan.title)" in Flow — \(plan.slides.count) slides.
             plan_id: \(plan.id.uuidString)
             folder: \(folder.url.path)
 
             Tell the user they can pin comments to any bullet or diagram node, then press \
-            Revise in Flow to send them back to you.
+            \(button) in Flow to send them back to you.
             """
-        if let lengths = SimplifiedEnglish.report(for: plan) {
-            report += "\n\n\(lengths)"
-        }
+        report += checks(for: plan)
         return .init(content: [say(report)])
     }
 
@@ -275,11 +365,22 @@ enum FlowTools {
             report += "and are marked orphaned. Read them and address them explicitly:\n"
             report += orphaned.map { "  - \($0.id.uuidString): \"\($0.text)\"" }.joined(separator: "\n")
         }
-        if let lengths = SimplifiedEnglish.report(for: plan) {
-            report += "\n\n\(lengths)"
-        }
+        report += checks(for: plan)
         report += "\n\nNow call resolve_comments so the user sees what you changed."
         return .init(content: [say(report)])
+    }
+
+    /// Both automatic checks, in one block of text to hand back to Claude.
+    /// Neither one blocks the write; they only report.
+    private static func checks(for plan: Plan) -> String {
+        var out = ""
+        if let lengths = SimplifiedEnglish.report(for: plan) {
+            out += "\n\n\(lengths)"
+        }
+        if let shape = PlanShape.report(for: plan) {
+            out += "\n\n\(shape)"
+        }
+        return out
     }
 
     private static func handleListPlans(_ args: [String: Value]) -> CallTool.Result {
@@ -439,7 +540,14 @@ enum FlowTools {
                 mermaid: object["mermaid"]?.stringValue,
                 code: code,
                 files: object["files"]?.arrayValue?.compactMap(\.stringValue),
-                notes: object["notes"]?.stringValue
+                notes: object["notes"]?.stringValue,
+                stepNotes: object["stepNotes"]?.arrayValue?.compactMap(\.stringValue),
+                diagramSteps: object["diagramSteps"]?.arrayValue?.compactMap { entry in
+                    guard let step = entry.objectValue,
+                          let nodes = step["nodes"]?.arrayValue?.compactMap(\.stringValue),
+                          !nodes.isEmpty else { return nil }
+                    return DiagramStep(nodes: nodes, notes: step["notes"]?.stringValue)
+                }
             )
 
             // Catch the common authoring mistake early, with a message that says
