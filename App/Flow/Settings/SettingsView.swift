@@ -57,7 +57,7 @@ struct SpeechSettings: View {
 
                     HStack {
                         Text("Speed")
-                        Slider(value: $narrator.speed, in: 0.6...1.6, step: 0.05)
+                        Slider(value: $narrator.speed, in: Narrator.slowest...Narrator.fastest, step: 0.05)
                         Text(narrator.speed, format: .number.precision(.fractionLength(2)))
                             .monospacedDigit()
                             .frame(width: 44)
@@ -72,8 +72,9 @@ struct SpeechSettings: View {
         .task(id: "\(narrator.choice)-\(narrator.isEngineReady)") {
             voices = await narrator.availableVoices()
         }
+        // Speed needs no reaction here: it is a playback rate, applied the
+        // moment it changes. Only a voice change invalidates cached audio.
         .onChange(of: narrator.voice) { Task { await narrator.applyVoiceSettings() } }
-        .onChange(of: narrator.speed) { Task { await narrator.applyVoiceSettings() } }
     }
 }
 

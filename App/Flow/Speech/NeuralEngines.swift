@@ -32,20 +32,14 @@ final class Qwen3SpeechEngine: SpeechEngine, @unchecked Sendable {
     // Only touched on `queue`.
     private var model: Qwen3TTSModel?
     private var voice: String
-    private var speed: Float
 
-    init(cacheDirectory: URL, voice: String = Qwen3SpeechEngine.defaultVoice, speed: Float = 1.0) {
+    init(cacheDirectory: URL, voice: String = Qwen3SpeechEngine.defaultVoice) {
         self.cacheDirectory = cacheDirectory
         self.voice = voice
-        self.speed = speed
     }
 
     func setVoice(_ newVoice: String) async {
         await onQueue { self.voice = newVoice }
-    }
-
-    func setSpeed(_ newSpeed: Float) async {
-        await onQueue { self.speed = newSpeed }
     }
 
     var isReady: Bool {
@@ -131,16 +125,13 @@ actor SupertonicSpeechEngine: SpeechEngine {
     private let cacheDirectory: URL
     private var model: SupertonicTTSModel?
     private var voice: String
-    private var speed: Float
 
-    init(cacheDirectory: URL, voice: String = SupertonicSpeechEngine.defaultVoice, speed: Float = 1.0) {
+    init(cacheDirectory: URL, voice: String = SupertonicSpeechEngine.defaultVoice) {
         self.cacheDirectory = cacheDirectory
         self.voice = voice
-        self.speed = speed
     }
 
     func setVoice(_ voice: String) { self.voice = voice }
-    func setSpeed(_ speed: Float) { self.speed = speed }
 
     var isReady: Bool { model != nil }
     var voices: [String] { model?.availableVoices ?? ["F1", "F2", "F3", "F4", "F5", "M1", "M2", "M3", "M4", "M5"] }
@@ -179,8 +170,10 @@ actor SupertonicSpeechEngine: SpeechEngine {
         return SpeechAudio(samples: samples, sampleRate: 44_100)
     }
 
+    /// Speed stays at 1.0. Anything else makes the model generate into a
+    /// shorter window and drop words; Flow changes the rate on playback.
     private var options: SupertonicOptions {
-        SupertonicOptions(speed: speed)
+        SupertonicOptions(speed: 1.0)
     }
 }
 
@@ -194,16 +187,13 @@ actor KokoroSpeechEngine: SpeechEngine {
     private let cacheDirectory: URL
     private var model: KokoroTTSModel?
     private var voice: String
-    private var speed: Float
 
-    init(cacheDirectory: URL, voice: String = KokoroSpeechEngine.defaultVoice, speed: Float = 1.0) {
+    init(cacheDirectory: URL, voice: String = KokoroSpeechEngine.defaultVoice) {
         self.cacheDirectory = cacheDirectory
         self.voice = voice
-        self.speed = speed
     }
 
     func setVoice(_ voice: String) { self.voice = voice }
-    func setSpeed(_ speed: Float) { self.speed = speed }
 
     var isReady: Bool { model != nil }
     var voices: [String] { model?.availableVoices ?? [KokoroSpeechEngine.defaultVoice] }
@@ -225,7 +215,7 @@ actor KokoroSpeechEngine: SpeechEngine {
 
         let samples: [Float]
         do {
-            samples = try model.synthesize(text: cleaned, voice: voice, speed: speed)
+            samples = try model.synthesize(text: cleaned, voice: voice, speed: 1.0)
         } catch {
             throw SpeechError.synthesisFailed(error.localizedDescription)
         }

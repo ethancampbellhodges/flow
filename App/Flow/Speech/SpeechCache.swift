@@ -18,7 +18,7 @@ import FlowCore
 /// slide then played the fallback for ever.
 struct SpeechCache: Sendable {
 
-    /// `plan-folder/audio/<voice>-<speed>-<hash>.wav`
+    /// `plan-folder/audio/<engine>-<voice>-<hash>.wav`
     private let directory: URL
 
     init?(planID: UUID, paths: FlowPaths = .default) {
@@ -28,8 +28,8 @@ struct SpeechCache: Sendable {
 
     /// Stored as 16-bit PCM: half the size of the float samples, and the
     /// difference is inaudible for speech.
-    func load(text: String, engine: String, voice: String, speed: Float) -> SpeechAudio? {
-        let url = fileURL(text: text, engine: engine, voice: voice, speed: speed)
+    func load(text: String, engine: String, voice: String) -> SpeechAudio? {
+        let url = fileURL(text: text, engine: engine, voice: voice)
         guard FileManager.default.fileExists(atPath: url.path),
               let file = try? AVAudioFile(forReading: url) else { return nil }
 
@@ -48,9 +48,9 @@ struct SpeechCache: Sendable {
         return SpeechAudio(samples: samples, sampleRate: file.fileFormat.sampleRate)
     }
 
-    func save(_ audio: SpeechAudio, text: String, engine: String, voice: String, speed: Float) {
+    func save(_ audio: SpeechAudio, text: String, engine: String, voice: String) {
         guard let buffer = audio.makeBuffer() else { return }
-        let url = fileURL(text: text, engine: engine, voice: voice, speed: speed)
+        let url = fileURL(text: text, engine: engine, voice: voice)
         try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
 
         guard let output = AVAudioFormat(
@@ -72,9 +72,9 @@ struct SpeechCache: Sendable {
 
     /// Drops audio for narration the plan no longer contains, so a revised plan
     /// does not keep the old version's speech for ever.
-    func prune(keeping texts: [String], engine: String, voice: String, speed: Float) {
+    func prune(keeping texts: [String], engine: String, voice: String) {
         let keep = Set(texts.map {
-            fileURL(text: $0, engine: engine, voice: voice, speed: speed).lastPathComponent
+            fileURL(text: $0, engine: engine, voice: voice).lastPathComponent
         })
         let existing = (try? FileManager.default.contentsOfDirectory(
             at: directory,
@@ -85,11 +85,12 @@ struct SpeechCache: Sendable {
         }
     }
 
-    private func fileURL(text: String, engine: String, voice: String, speed: Float) -> URL {
+    /// Speed is deliberately absent: it is applied on playback, so the same
+    /// file serves every speed. Changing the slider costs nothing.
+    private func fileURL(text: String, engine: String, voice: String) -> URL {
         let digest = SHA256.hash(data: Data(text.utf8))
         let hash = digest.compactMap { String(format: "%02x", $0) }.joined().prefix(16)
-        let rate = String(format: "%.2f", speed)
         let name = voice.isEmpty ? engine : "\(engine)-\(voice)"
-        return directory.appendingPathComponent("\(name)-\(rate)-\(hash).wav")
+        return directory.appendingPathComponent("\(name)-\(hash).wav")
     }
 }

@@ -45,7 +45,23 @@ final class Narrator {
     var enabled = true
     var choice: EngineChoice = .supertonic
     var voice: String = SupertonicSpeechEngine.defaultVoice
-    var speed: Float = 1.0
+    /// Playback rate, not a synthesis setting.
+    ///
+    /// Asking a model to speak faster made it drop words: Supertonic divides
+    /// its predicted duration by the speed and generates into that shorter
+    /// window, so at 1.5x three of four measured clips lost between a third and
+    /// two thirds of their speech. Changing the rate during playback keeps every
+    /// word, because all the samples are still there.
+    var speed: Float = 1.0 {
+        didSet {
+            let clamped = min(max(speed, Self.slowest), Self.fastest)
+            if clamped != speed { speed = clamped; return }
+            rateUnit.rate = clamped
+        }
+    }
+
+    static let slowest: Float = 0.75
+    static let fastest: Float = 2.0
 
     /// Called when a slide's narration finishes, so the presenter can
     /// auto-advance.
@@ -53,6 +69,10 @@ final class Narrator {
 
     private let engineNode = AVAudioEngine()
     private let player = AVAudioPlayerNode()
+    /// Changes the rate without changing the pitch, the way a podcast player
+    /// does. Its work happens on the render thread, so a fast setting costs no
+    /// extra synthesis.
+    private let rateUnit = AVAudioUnitTimePitch()
     private let qwen3: Qwen3SpeechEngine
     private let supertonic: SupertonicSpeechEngine
     private let kokoro: KokoroSpeechEngine
@@ -81,6 +101,7 @@ final class Narrator {
         supertonic = SupertonicSpeechEngine(cacheDirectory: paths.models)
         kokoro = KokoroSpeechEngine(cacheDirectory: paths.models)
         engineNode.attach(player)
+        engineNode.attach(rateUnit)
     }
 
     // MARK: Model setup
@@ -104,21 +125,18 @@ final class Narrator {
             switch chosen {
             case .qwen3:
                 await qwen3.setVoice(voice)
-                await qwen3.setSpeed(speed)
                 try await qwen3.prepare { [weak self] fraction, message in
                     Task { @MainActor in self?.report(chosen, fraction, message) }
                 }
                 activeEngineName = qwen3.name
             case .supertonic:
                 await supertonic.setVoice(voice)
-                await supertonic.setSpeed(speed)
                 try await supertonic.prepare { [weak self] fraction, message in
                     Task { @MainActor in self?.report(chosen, fraction, message) }
                 }
                 activeEngineName = supertonic.name
             case .kokoro:
                 await kokoro.setVoice(voice)
-                await kokoro.setSpeed(speed)
                 try await kokoro.prepare { [weak self] fraction, message in
                     Task { @MainActor in self?.report(chosen, fraction, message) }
                 }
@@ -321,7 +339,7 @@ final class Narrator {
     func pruneCache(for plan: Plan) {
         guard let cache = SpeechCache(planID: plan.id, paths: paths) else { return }
         let texts = plan.slides.flatMap { Self.chunks(in: $0.narration) }
-        cache.prune(keeping: texts, engine: choice.rawValue, voice: voice, speed: speed)
+        cache.prune(keeping: texts, engine: choice.rawValue, voice: voice)
     }
 
     func stop() {
@@ -454,7 +472,12 @@ final class Narrator {
         }
         engineNode.stop()
         engineNode.disconnectNodeOutput(player)
-        engineNode.connect(player, to: engineNode.mainMixerNode, format: format)
+        engineNode.disconnectNodeOutput(rateUnit)
+        // Everything plays through the rate unit, so speed applies to every
+        // engine alike, the system voice included.
+        engineNode.connect(player, to: rateUnit, format: format)
+        engineNode.connect(rateUnit, to: engineNode.mainMixerNode, format: format)
+        rateUnit.rate = speed
         try engineNode.start()
     }
 
@@ -480,7 +503,7 @@ final class Narrator {
         // A plan presented a second time, or a slide a revision did not touch,
         // costs nothing at all.
         let cache = SpeechCache(planID: planID, paths: paths)
-        if let cached = cache?.load(text: text, engine: chosen.rawValue, voice: voice, speed: speed) {
+        if let cached = cache?.load(text: text, engine: chosen.rawValue, voice: voice) {
             log.info("Cached: \(Double(cached.samples.count) / cached.sampleRate, format: .fixed(precision: 1))s of audio, no synthesis")
             return cached
         }
@@ -524,7 +547,7 @@ final class Narrator {
                 producedBy = EngineChoice.system.rawValue
             }
             if let audio {
-                cache?.save(audio, text: text, engine: producedBy, voice: voice, speed: speed)
+                cache?.save(audio, text: text, engine: producedBy, voice: voice)
                 let took = started.duration(to: .now)
                 let millis = took.components.seconds * 1000
                     + Int64(took.components.attoseconds / 1_000_000_000_000_000)
@@ -561,13 +584,12 @@ final class Narrator {
         inFlight.removeAll()
     }
 
+    /// Changing the voice makes the cached audio wrong. Changing the speed does
+    /// not, since speed is applied on playback.
     func applyVoiceSettings() async {
         await qwen3.setVoice(voice)
-        await qwen3.setSpeed(speed)
         await supertonic.setVoice(voice)
-        await supertonic.setSpeed(speed)
         await kokoro.setVoice(voice)
-        await kokoro.setSpeed(speed)
         clearCache()
     }
 }
