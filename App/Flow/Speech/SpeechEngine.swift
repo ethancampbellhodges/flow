@@ -20,6 +20,39 @@ struct SpeechAudio: Sendable {
         buffer.frameLength = AVAudioFrameCount(samples.count)
         return buffer
     }
+
+    /// Converts to the format the audio engine runs at.
+    ///
+    /// The engines disagree with each other and with the hardware: Supertonic
+    /// is 44.1 kHz mono, Kokoro 24 kHz, the system voice 22.05 kHz, and this
+    /// Mac's output device is 48 kHz stereo. Feeding those straight into the
+    /// graph made the rate unit run at a format the rest of the graph did not
+    /// want, and forced the engine to be torn down and rebuilt whenever the
+    /// rate changed — in the middle of a sentence. Converting here means the
+    /// graph is built once, at one format, and never reconfigured.
+    func makeBuffer(in target: AVAudioFormat) -> AVAudioPCMBuffer? {
+        guard let source = makeBuffer() else { return nil }
+        if source.format == target { return source }
+        guard let converter = AVAudioConverter(from: source.format, to: target) else { return nil }
+
+        let ratio = target.sampleRate / source.format.sampleRate
+        let capacity = AVAudioFrameCount(Double(source.frameLength) * ratio) + 1024
+        guard let output = AVAudioPCMBuffer(pcmFormat: target, frameCapacity: capacity) else { return nil }
+
+        var supplied = false
+        var error: NSError?
+        converter.convert(to: output, error: &error) { _, status in
+            if supplied {
+                status.pointee = .noDataNow
+                return nil
+            }
+            supplied = true
+            status.pointee = .haveData
+            return source
+        }
+        guard error == nil, output.frameLength > 0 else { return nil }
+        return output
+    }
 }
 
 /// Anything that can turn slide narration into audio.

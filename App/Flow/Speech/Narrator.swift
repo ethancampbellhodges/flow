@@ -73,6 +73,7 @@ final class Narrator {
     /// does. Its work happens on the render thread, so a fast setting costs no
     /// extra synthesis.
     private let rateUnit = AVAudioUnitTimePitch()
+    private var isGraphConnected = false
     private let qwen3: Qwen3SpeechEngine
     private let supertonic: SupertonicSpeechEngine
     private let kokoro: KokoroSpeechEngine
@@ -84,11 +85,18 @@ final class Narrator {
     /// is really speaking, which the status line alone cannot prove.
     private let log = Logger(subsystem: "com.flow.Flow", category: "speech")
 
+    /// One slide reveal. A bullets slide speaks a line per bullet, so the audio
+    /// is cached per step rather than per slide.
+    struct StepKey: Hashable {
+        let slideID: UUID
+        let step: Int
+    }
+
     /// Narration is synthesised sentence by sentence, so playback can start on
     /// the first sentence while the rest is still being made.
-    private var cache: [UUID: [SpeechAudio]] = [:]
-    private var inFlight: [UUID: Task<[SpeechAudio], Never>] = [:]
-    private var currentSlideID: UUID?
+    private var cache: [StepKey: [SpeechAudio]] = [:]
+    private var inFlight: [StepKey: Task<[SpeechAudio], Never>] = [:]
+    private var currentStep: StepKey?
 
     /// Held while a presentation is running. Without it macOS App Nap throttles
     /// Flow whenever its window is not in front, and the first sentence after a
@@ -319,33 +327,52 @@ final class Narrator {
 
     // MARK: Speaking
 
-    /// Speaks one slide, then synthesises the next.
+    /// Speaks one reveal of a slide, then synthesises the one after it.
     ///
-    /// The next slide is only started once this one is fully synthesised.
-    /// Running both at once makes them share the GPU, and the slide actually
+    /// The next step is only started once this one is fully synthesised.
+    /// Running both at once makes them share the GPU, and the step actually
     /// being spoken then falls behind its own playback.
-    func speak(slide: Slide, next: Slide?, planID: UUID) {
+    ///
+    /// `next` is the step that follows: the next reveal of this slide, or the
+    /// first reveal of the next slide.
+    func speak(slide: Slide, step: Int, next: (slide: Slide, step: Int)?, planID: UUID) {
         guard enabled else { return }
+        let key = StepKey(slideID: slide.id, step: step)
+        // Moving to the next slide changes both indexes, so the presenter can
+        // ask for the same step twice in one update. Say it once.
+        guard currentStep != key else { return }
         beginActivity()
-        currentSlideID = slide.id
+        currentStep = key
         currentPlanID = planID
+
+        // A step with nothing to say must still stop the previous step's audio,
+        // or the voice keeps talking over the new reveal.
+        guard slide.narration(atStep: step) != nil else {
+            player.stop()
+            isSpeaking = false
+            if let next { prefetch(next.slide, step: next.step, planID: planID) }
+            return
+        }
+
         Task {
-            await play(slide: slide, planID: planID)
-            if let next, currentSlideID == slide.id { prefetch(next, planID: planID) }
+            await play(slide: slide, step: step, planID: planID)
+            if let next, currentStep == key {
+                prefetch(next.slide, step: next.step, planID: planID)
+            }
         }
     }
 
     /// Drops cached audio for narration a revision removed.
     func pruneCache(for plan: Plan) {
         guard let cache = SpeechCache(planID: plan.id, paths: paths) else { return }
-        let texts = plan.slides.flatMap { Self.chunks(in: $0.narration) }
+        let texts = plan.slides.flatMap { $0.narrations }.flatMap { Self.chunks(in: $0) }
         cache.prune(keeping: texts, engine: choice.rawValue, voice: voice)
     }
 
     func stop() {
         player.stop()
         isSpeaking = false
-        currentSlideID = nil
+        currentStep = nil
     }
 
     private func beginActivity() {
@@ -370,13 +397,15 @@ final class Narrator {
     /// Speaks a slide, starting as soon as its first sentence is ready rather
     /// than waiting for the whole thing. On a five second slide this is the
     /// difference between speaking after about one second and after four.
-    private func play(slide: Slide, planID: UUID) async {
-        if let chunks = cache[slide.id] {
-            schedule(chunks, for: slide.id)
+    private func play(slide: Slide, step: Int, planID: UUID) async {
+        let key = StepKey(slideID: slide.id, step: step)
+        if let chunks = cache[key] {
+            schedule(chunks, for: key)
             return
         }
 
-        let pieces = Self.chunks(in: slide.narration)
+        guard let text = slide.narration(atStep: step) else { return }
+        let pieces = Self.chunks(in: text)
         guard !pieces.isEmpty else { return }
 
         var produced: [SpeechAudio] = []
@@ -385,7 +414,7 @@ final class Narrator {
         for (index, piece) in pieces.enumerated() {
             guard let audio = await synthesize(piece, planID: planID) else { continue }
             // The user may have advanced while this sentence was synthesising.
-            guard currentSlideID == slide.id, enabled else { return }
+            guard currentStep == key, enabled else { return }
 
             produced.append(audio)
             let isLast = index == pieces.count - 1
@@ -394,38 +423,39 @@ final class Narrator {
                 player.stop()
                 isSpeaking = true
             }
-            enqueue(audio, slideID: slide.id, isLast: isLast)
+            enqueue(audio, key: key, isLast: isLast)
             if index == 0 { player.play() }
         }
 
-        cache[slide.id] = produced
+        cache[key] = produced
     }
 
     /// Plays chunks that were synthesised earlier, in order.
-    private func schedule(_ chunks: [SpeechAudio], for slideID: UUID) {
+    private func schedule(_ chunks: [SpeechAudio], for key: StepKey) {
         guard !chunks.isEmpty else { return }
         player.stop()
         isSpeaking = true
         for (index, audio) in chunks.enumerated() {
-            enqueue(audio, slideID: slideID, isLast: index == chunks.count - 1)
+            enqueue(audio, key: key, isLast: index == chunks.count - 1)
         }
         player.play()
     }
 
     /// Appends one chunk to the player's queue. `AVAudioPlayerNode` plays
     /// scheduled buffers back to back, so the sentences join seamlessly.
-    private func enqueue(_ audio: SpeechAudio, slideID: UUID, isLast: Bool) {
-        guard let buffer = audio.makeBuffer() else { return }
+    private func enqueue(_ audio: SpeechAudio, key: StepKey, isLast: Bool) {
         do {
-            try start(format: buffer.format)
+            try startIfNeeded()
         } catch {
             status = "Could not start audio: \(error.localizedDescription)"
             return
         }
+        // Converted to the graph's format, never the other way round.
+        guard let buffer = audio.makeBuffer(in: renderFormat) else { return }
         player.scheduleBuffer(buffer, at: nil) { [weak self] in
             guard isLast else { return }
             Task { @MainActor in
-                guard let self, self.currentSlideID == slideID else { return }
+                guard let self, self.currentStep == key else { return }
                 self.isSpeaking = false
                 self.onFinishedSpeaking?()
             }
@@ -464,19 +494,37 @@ final class Narrator {
         return out.isEmpty ? [text] : out
     }
 
-    /// The engine must be reconnected when the sample rate changes, which it
-    /// does when Kokoro (24 kHz) takes over from the system voice.
-    private func start(format: AVAudioFormat) throws {
-        if engineNode.isRunning, player.outputFormat(forBus: 0).sampleRate == format.sampleRate {
-            return
+    /// The one format the whole graph runs at: the output device's own.
+    ///
+    /// Every buffer is converted to this before it is scheduled, so the graph
+    /// is wired once and never rebuilt. It used to be rebuilt whenever the
+    /// sample rate changed — which tore down a running engine mid-sentence and
+    /// made speech drop out.
+    private var renderFormat: AVAudioFormat {
+        let device = engineNode.outputNode.outputFormat(forBus: 0)
+        // The device can report 0 Hz before it is configured, and a format
+        // built from that is silently useless.
+        if device.sampleRate > 0,
+           let format = AVAudioFormat(
+               standardFormatWithSampleRate: device.sampleRate,
+               channels: min(device.channelCount, 2)
+           ) {
+            return format
         }
-        engineNode.stop()
-        engineNode.disconnectNodeOutput(player)
-        engineNode.disconnectNodeOutput(rateUnit)
-        // Everything plays through the rate unit, so speed applies to every
-        // engine alike, the system voice included.
-        engineNode.connect(player, to: rateUnit, format: format)
-        engineNode.connect(rateUnit, to: engineNode.mainMixerNode, format: format)
+        return AVAudioFormat(standardFormatWithSampleRate: 48_000, channels: 2)!
+    }
+
+    /// Wires the graph the first time, then does nothing.
+    private func startIfNeeded() throws {
+        if engineNode.isRunning { return }
+        if !isGraphConnected {
+            let format = renderFormat
+            // Everything plays through the rate unit, so speed applies to every
+            // engine alike, the system voice included.
+            engineNode.connect(player, to: rateUnit, format: format)
+            engineNode.connect(rateUnit, to: engineNode.mainMixerNode, format: format)
+            isGraphConnected = true
+        }
         rateUnit.rate = speed
         try engineNode.start()
     }
@@ -558,19 +606,21 @@ final class Narrator {
         }.value
     }
 
-    /// Synthesises the next slide in the background, so advancing to it starts
+    /// Synthesises the next step in the background, so advancing to it starts
     /// speaking at once.
-    private func prefetch(_ slide: Slide, planID: UUID) {
-        guard cache[slide.id] == nil, inFlight[slide.id] == nil else { return }
-        inFlight[slide.id] = Task { [weak self] in
+    private func prefetch(_ slide: Slide, step: Int, planID: UUID) {
+        let key = StepKey(slideID: slide.id, step: step)
+        guard cache[key] == nil, inFlight[key] == nil else { return }
+        guard let text = slide.narration(atStep: step) else { return }
+        inFlight[key] = Task { [weak self] in
             guard let self else { return [] }
             var chunks: [SpeechAudio] = []
-            for piece in Self.chunks(in: slide.narration) {
+            for piece in Self.chunks(in: text) {
                 guard let audio = await self.synthesize(piece, planID: planID) else { continue }
                 chunks.append(audio)
             }
-            self.inFlight[slide.id] = nil
-            if !chunks.isEmpty { self.cache[slide.id] = chunks }
+            self.inFlight[key] = nil
+            if !chunks.isEmpty { self.cache[key] = chunks }
             return chunks
         }
     }
