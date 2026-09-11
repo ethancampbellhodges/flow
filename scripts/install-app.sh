@@ -48,8 +48,14 @@ echo "==> Installing to $DEST"
 rm -rf "$DEST"
 cp -R "$BUILT" "$DEST"
 
+# Read the version from the bundle, never by running the binary. Flow is a
+# SwiftUI app and does not read its arguments, so "Flow --version" starts the
+# app and blocks here for ever.
+VERSION="$(/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" \
+  "$DEST/Contents/Info.plist" 2>/dev/null || true)"
+
 echo
-echo "Installed $("$DEST/Contents/MacOS/Flow" --version 2>/dev/null || echo "Flow")"
+echo "Installed Flow ${VERSION:-(no version in the bundle)}"
 echo "  stable : $DEST            plans in ~/Library/Application Support/Flow"
 echo "  dev    : Debug build       plans in ~/Library/Application Support/Flow-dev"
 echo

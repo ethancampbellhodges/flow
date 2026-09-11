@@ -16,7 +16,7 @@ struct PresenterView: View {
     @State private var revealIndex = 0
     @State private var showComments = false
     @State private var pendingComment: PendingComment?
-    @State private var autoAdvance = false
+    @AppStorage("presenter.autoAdvance") private var autoAdvance = true
     /// Moves past a reveal that says nothing, so auto-advance does not stall on
     /// a slide written before every step had its own line.
     @State private var silentStep: Task<Void, Never>?
