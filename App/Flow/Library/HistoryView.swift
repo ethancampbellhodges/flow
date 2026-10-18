@@ -81,6 +81,8 @@ struct HistoryView: View {
         case .commentResolved: return "checkmark.circle"
         case .commentOrphaned: return "exclamationmark.triangle"
         case .commentDeleted: return "trash"
+        case .archived: return "archivebox"
+        case .unarchived: return "tray.and.arrow.up"
         }
     }
 
@@ -90,7 +92,7 @@ struct HistoryView: View {
         case .revised, .slideChanged: return .orange
         case .commentOrphaned: return .red
         case .commentResolved: return .green
-        case .slideRemoved, .commentDeleted: return .secondary
+        case .slideRemoved, .commentDeleted, .archived: return .secondary
         default: return .accentColor
         }
     }

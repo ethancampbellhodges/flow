@@ -8,6 +8,7 @@ enum FlowTools {
 
     static let planStore = PlanStore()
     static let commentStore = CommentStore()
+    static let attachmentStore = AttachmentStore()
 
     // MARK: Schemas
 
@@ -26,7 +27,7 @@ enum FlowTools {
             "kind": .object([
                 "type": .string("string"),
                 "enum": .array(SlideKind.allCases.map { .string($0.rawValue) }),
-                "description": .string("title | bullets | prose | diagram | code | files"),
+                "description": .string("title | bullets | prose | diagram | code | quiz"),
             ]),
             "body": .object([
                 "type": .string("string"),
@@ -39,7 +40,7 @@ enum FlowTools {
             ]),
             "mermaid": .object([
                 "type": .string("string"),
-                "description": .string("Mermaid source, without the ``` fence. Use with kind 'diagram'. Give every node a stable, meaningful id — the user can pin comments to nodes, and stable ids keep those comments anchored across revisions."),
+                "description": .string("Mermaid source, without the ``` fence. Use with kind 'diagram'. Prefer a sequence diagram: it shows the order of the calls. Use a flowchart only for a structure that has no order. Give every node a stable, meaningful id — the user can pin comments to nodes, and stable ids keep those comments anchored across revisions."),
             ]),
             "code": .object([
                 "type": .string("object"),
@@ -49,19 +50,14 @@ enum FlowTools {
                 ]),
                 "description": .string("Use with kind 'code'. Keep it under 20 lines."),
             ]),
-            "files": .object([
-                "type": .string("array"),
-                "items": .object(["type": .string("string")]),
-                "description": .string("Paths this slide is about. Use with kind 'files'."),
-            ]),
             "notes": .object([
                 "type": .string("string"),
-                "description": .string("Spoken narration for a slide that reveals at once: title, prose and code. Two or three sentences, 25 words each at most, active voice, simple present tense. On a bullets, files or diagram slide, write stepNotes or diagramSteps instead."),
+                "description": .string("Spoken narration for a slide that reveals at once: title, prose and code. Two or three sentences, 25 words each at most, active voice, simple present tense. On a bullets or diagram slide, write stepNotes or diagramSteps instead."),
             ]),
             "stepNotes": .object([
                 "type": .string("array"),
                 "items": .object(["type": .string("string")]),
-                "description": .string("One spoken line per bullet or file, in the same order. The app speaks line i as it reveals item i, so the voice and the screen stay together. Open each line with the words of its own bullet. Then add one sentence the bullet does not say. Never write a line that ignores or contradicts its bullet."),
+                "description": .string("One spoken line per bullet, in the same order. The app speaks line i as it reveals item i, so the voice and the screen stay together. Open each line with the words of its own bullet. Then add one sentence the bullet does not say. Never write a line that ignores or contradicts its bullet."),
             ]),
             "diagramSteps": .object([
                 "type": .string("array"),
@@ -81,6 +77,27 @@ enum FlowTools {
                     ]),
                 ]),
                 "description": .string("Walks a diagram one group of nodes at a time. Use with kind 'diagram'. Each step highlights its nodes, dims the rest, and speaks its line. Three to five steps."),
+            ]),
+            "answer": .object([
+                "type": .string("integer"),
+                "description": .string("Use with kind 'quiz'. The zero-based index of the right choice in bullets."),
+            ]),
+            "reason": .object([
+                "type": .string("string"),
+                "description": .string("Use with kind 'quiz'. One or two sentences that say why the right choice is right. The slide shows it with the answer."),
+            ]),
+            "source": .object([
+                "type": .string("string"),
+                "description": .string("Use with kind 'quiz'. The exact title of the slide that teaches the point. A wrong answer offers a jump back to it."),
+            ]),
+            "question": .object([
+                "type": .string("string"),
+                "description": .string("The question this slide answers. Flow shows it above the title and speaks it first. The title slide asks the high-level question. Every slide but a quiz slide has one."),
+            ]),
+            "beat": .object([
+                "type": .string("string"),
+                "enum": .array(StoryBeat.allCases.map { .string($0.rawValue) }),
+                "description": .string("The part this slide plays in the story: situation, complication, resolution or risk. Give every slide but a quiz slide a beat, in that order."),
             ]),
         ]),
     ])
@@ -112,16 +129,6 @@ enum FlowTools {
         every time. This tool checks sentence length and tells you what ran long.
         """
 
-    /// The rule that keeps the voice and the screen together. The same wording
-    /// lives in SKILL.md and in ClaudeSession.swift.
-    private static let narrationRule = """
-        Match the narration to the slide. A bullet is a short phrase of 8 words at \
-        most. Its stepNotes line opens with that bullet's own words, then adds one \
-        sentence the bullet does not say. The app speaks line i as it reveals \
-        bullet i, so the reader hears what they read. A diagram slide walks its \
-        nodes the same way, through diagramSteps.
-        """
-
     static let presentPlan = Tool(
         name: "present_plan",
         description: """
@@ -131,13 +138,20 @@ enum FlowTools {
 
             Name the real code. Read the project first, then:
             - Name the files, the types and the functions the change touches.
-            - Add a 'files' slide with those paths. Say which paths are new files.
+            - Name those paths in the bullets of the slides that change them.
             - Add a 'code' slide with one sample of the change, 20 lines at most.
             - Add two 'diagram' slides: the flow today, then the flow after the change.
+            - Draw both as a sequence diagram, unless the subject has no order.
             - Keep the same Mermaid node ids in both diagrams.
             - Give every diagram slide diagramSteps that walk it node by node.
 
-            \(narrationRule)
+            \(AuthorRules.storyBeats)
+
+            \(AuthorRules.questions)
+
+            \(AuthorRules.narration)
+
+            \(AuthorRules.quiz)
 
             \(simplifiedEnglishRule) It also checks the shape and reports what is missing.
 
@@ -159,12 +173,15 @@ enum FlowTools {
             change. So:
             - Open with a 'title' slide that names the question.
             - Add a 'diagram' slide for the parts and the calls between them.
+            - Draw it as a sequence diagram, unless the subject has no order.
             - Add a 'code' slide with the real function or type, 20 lines at most.
-            - Add a 'files' slide naming the files that hold the concept.
+            - Name the files that hold the concept in the bullets that describe them.
             - Give every Mermaid node a stable id, so pinned comments stay anchored.
             - Give every diagram slide diagramSteps that walk it node by node.
 
-            \(narrationRule)
+            \(AuthorRules.questions)
+
+            \(AuthorRules.narration)
 
             The user can pin a question to any bullet or diagram node, then press Answer \
             My Questions. You get those questions back through get_comments.
@@ -183,7 +200,13 @@ enum FlowTools {
             increments the version number, so the user can see what changed and can still \
             open the old one. Pass the COMPLETE new slide list, not only the changed slides.
 
-            \(narrationRule)
+            \(AuthorRules.storyBeats)
+
+            \(AuthorRules.questions)
+
+            \(AuthorRules.narration)
+
+            \(AuthorRules.quiz)
 
             Write all text in Simplified Technical English (ASD-STE100), as for \
             present_plan. This tool checks sentence length and reports what ran long. It \
@@ -210,6 +233,10 @@ enum FlowTools {
                 "query": .object(["type": .string("string"), "description": .string("Filter on title, summary and slide text.")]),
                 "limit": .object(["type": .string("integer"), "description": .string("Default 20.")]),
                 "project": .object(["type": .string("string"), "description": .string("Only plans for this project path.")]),
+                "include_archived": .object([
+                    "type": .string("boolean"),
+                    "description": .string("Include plans the user archived. Default false."),
+                ]),
             ]),
         ])
     )
@@ -385,6 +412,12 @@ enum FlowTools {
 
     private static func handleListPlans(_ args: [String: Value]) -> CallTool.Result {
         var plans = planStore.list()
+        // An archived plan is out of the way on purpose. Ask for it by name.
+        let includeArchived = args["include_archived"]?.boolValue ?? false
+        let archived = planStore.archivedIDs()
+        if !includeArchived {
+            plans = plans.filter { !archived.contains($0.id) }
+        }
         if let project = args["project"]?.stringValue, !project.isEmpty {
             plans = plans.filter { $0.project == project }
         }
@@ -410,6 +443,7 @@ enum FlowTools {
             let open = commentStore.openCount(planID: plan.id)
             var line = "\(plan.id.uuidString)  v\(plan.version)  \(formatter.string(from: plan.updatedAt))"
             line += "  \(plan.slides.count) slides  \(plan.title)"
+            if archived.contains(plan.id) { line += "  [ARCHIVED]" }
             if open > 0 { line += "  [\(open) OPEN COMMENT\(open == 1 ? "" : "S")]" }
             if let project = plan.project { line += "\n    project: \(project)" }
             return line
@@ -455,9 +489,17 @@ enum FlowTools {
                 out += "status: ORPHANED — the text this points at is gone. Read the comment and decide what it should mean now.\n"
             }
             out += "the user wrote: \(comment.text)\n"
+            // A picture is evidence. Name the file so Claude reads it.
+            for image in comment.images ?? [] {
+                guard let url = attachmentStore.url(of: image, planID: id) else { continue }
+                out += "attached image: \(url.path)\n"
+            }
             if let reply = comment.reply {
                 out += "your previous reply: \(reply)\n"
             }
+        }
+        if comments.contains(where: { !($0.images ?? []).isEmpty }) {
+            out += "\n---\nRead every attached image with the Read tool before you rewrite a slide."
         }
         out += "\n---\nRevise the affected slides, call revise_plan with the complete slide list, then resolve_comments."
         return .init(content: [say(out)])
@@ -539,7 +581,6 @@ enum FlowTools {
                 bullets: object["bullets"]?.arrayValue?.compactMap(\.stringValue),
                 mermaid: object["mermaid"]?.stringValue,
                 code: code,
-                files: object["files"]?.arrayValue?.compactMap(\.stringValue),
                 notes: object["notes"]?.stringValue,
                 stepNotes: object["stepNotes"]?.arrayValue?.compactMap(\.stringValue),
                 diagramSteps: object["diagramSteps"]?.arrayValue?.compactMap { entry in
@@ -547,7 +588,13 @@ enum FlowTools {
                           let nodes = step["nodes"]?.arrayValue?.compactMap(\.stringValue),
                           !nodes.isEmpty else { return nil }
                     return DiagramStep(nodes: nodes, notes: step["notes"]?.stringValue)
-                }
+                },
+                // A JSON number can arrive as a double, such as 2.0.
+                answer: object["answer"]?.intValue ?? object["answer"]?.doubleValue.map { Int($0) },
+                reason: object["reason"]?.stringValue,
+                source: object["source"]?.stringValue,
+                beat: object["beat"]?.stringValue.flatMap(StoryBeat.init(rawValue:)),
+                question: object["question"]?.stringValue
             )
 
             // Catch the common authoring mistake early, with a message that says
@@ -559,8 +606,14 @@ enum FlowTools {
                 throw ToolError.message("Slide \(index + 1) (\"\(title)\") has kind 'diagram' but no mermaid source.")
             case .code where slide.code == nil:
                 throw ToolError.message("Slide \(index + 1) (\"\(title)\") has kind 'code' but no code block.")
-            case .files where slide.files?.isEmpty ?? true:
-                throw ToolError.message("Slide \(index + 1) (\"\(title)\") has kind 'files' but no file paths.")
+            case .quiz where (slide.bullets?.count ?? 0) < 2:
+                throw ToolError.message("Slide \(index + 1) (\"\(title)\") has kind 'quiz' but fewer than two choices in bullets.")
+            case .quiz:
+                // An answer that names no choice marks every choice wrong.
+                let choices = slide.bullets?.count ?? 0
+                guard let answer = slide.answer, (0..<choices).contains(answer) else {
+                    throw ToolError.message("Slide \(index + 1) (\"\(title)\") needs answer, the zero-based index of the right choice, from 0 to \(choices - 1).")
+                }
             default:
                 break
             }

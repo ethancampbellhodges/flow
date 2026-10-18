@@ -20,17 +20,12 @@ public enum PlanMarkdown {
 
         for (index, slide) in plan.slides.enumerated() {
             out += "## \(index + 1). \(slide.title)\n\n"
+            if let beat = slide.beat { out += "*\(beat.label)*\n\n" }
+            if let question = slide.question { out += "**\(question)**\n\n" }
             if let body = slide.body { out += "\(body)\n\n" }
             if let bullets = slide.bullets, !bullets.isEmpty {
                 for (item, bullet) in bullets.enumerated() {
                     out += "- \(bullet)\n"
-                    if let line = slide.stepNotes?[safe: item] { out += "  > \(line)\n" }
-                }
-                out += "\n"
-            }
-            if let files = slide.files, !files.isEmpty {
-                for (item, path) in files.enumerated() {
-                    out += "- `\(path)`\n"
                     if let line = slide.stepNotes?[safe: item] { out += "  > \(line)\n" }
                 }
                 out += "\n"

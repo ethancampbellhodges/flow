@@ -5,10 +5,11 @@ import FlowCore
 struct CommentComposer: View {
 
     let pending: PendingComment
-    let onSave: (String) -> Void
+    let onSave: (String, [URL]) -> Void
     let onCancel: () -> Void
 
     @State private var text = ""
+    @State private var images: [URL] = []
     @FocusState private var focused: Bool
 
     var body: some View {
@@ -31,20 +32,12 @@ struct CommentComposer: View {
                     .background(.quaternary.opacity(0.4), in: RoundedRectangle(cornerRadius: 6))
             }
 
-            TextEditor(text: $text)
-                .font(.body)
-                .frame(minHeight: 110)
+            PromptEditor(text: $text, placeholder: "What should change?", minHeight: 110)
                 .focused($focused)
-                .overlay(alignment: .topLeading) {
-                    if text.isEmpty {
-                        Text("What should change?")
-                            .foregroundStyle(.tertiary)
-                            .padding(.top, 8)
-                            .padding(.leading, 5)
-                            .allowsHitTesting(false)
-                    }
-                }
                 .accessibilityLabel("Comment text")
+
+            // A picture says what is wrong faster than a paragraph does.
+            ImageWell(urls: $images)
 
             HStack {
                 Text("Claude reads this when you press Revise.")
@@ -53,10 +46,10 @@ struct CommentComposer: View {
                 Spacer()
                 Button("Cancel", role: .cancel, action: onCancel)
                     .keyboardShortcut(.escape, modifiers: [])
-                Button("Add Comment") { onSave(trimmed) }
+                Button("Add Comment") { onSave(trimmed, images) }
                     .buttonStyle(.borderedProminent)
                     .keyboardShortcut(.return, modifiers: .command)
-                    .disabled(trimmed.isEmpty)
+                    .disabled(trimmed.isEmpty && images.isEmpty)
             }
         }
         .padding(20)

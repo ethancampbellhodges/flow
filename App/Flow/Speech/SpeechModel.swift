@@ -83,11 +83,11 @@ struct SpeechModel: Identifiable, Hashable, Sendable {
     /// repo, but it is autoregressive and far slower than the other two, and
     /// its speed was never measured end to end. Add it back to this array to
     /// bring it into the library.
-    static let all: [SpeechModel] = [.supertonic, .kokoro, .system]
-    static let recommended = SpeechModel.supertonic
+    static let all: [SpeechModel] = [.kokoro, .supertonic, .system]
+    static let recommended = SpeechModel.kokoro
 
     static func model(for engine: Narrator.EngineChoice) -> SpeechModel {
-        all.first { $0.engine == engine } ?? .supertonic
+        all.first { $0.engine == engine } ?? .kokoro
     }
 
     /// Nothing to download, so it is always ready.

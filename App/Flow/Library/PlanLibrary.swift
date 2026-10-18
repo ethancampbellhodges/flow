@@ -9,6 +9,9 @@ final class PlanLibrary {
 
     private(set) var plans: [Plan] = []
     private(set) var comments: [UUID: [Comment]] = [:]
+    /// The plans the user archived. Held as a set, so the sidebar filters
+    /// without touching the disk for every row.
+    private(set) var archivedIDs: Set<UUID> = []
 
     /// Set when `present_plan` asks for a plan to open. The root view watches
     /// this and pushes the presenter.
@@ -17,6 +20,7 @@ final class PlanLibrary {
     let paths: FlowPaths
     private let planStore: PlanStore
     private let commentStore: CommentStore
+    private let attachmentStore: AttachmentStore
     private let watcher: PlanWatcher
     private var lastPresentSignal: Date?
 
@@ -24,6 +28,7 @@ final class PlanLibrary {
         self.paths = paths
         self.planStore = PlanStore(paths: paths)
         self.commentStore = CommentStore(paths: paths)
+        self.attachmentStore = AttachmentStore(paths: paths)
         self.watcher = PlanWatcher(paths: paths)
         reload()
         startWatching()
@@ -34,6 +39,7 @@ final class PlanLibrary {
     func reload() {
         planStore.refreshMarkdownIfMissing()
         plans = planStore.list()
+        archivedIDs = planStore.archivedIDs()
         comments = Dictionary(uniqueKeysWithValues: plans.map { ($0.id, commentStore.load(planID: $0.id)) })
     }
 
@@ -83,10 +89,24 @@ final class PlanLibrary {
         comments(for: planID).filter { $0.status == .open }.count
     }
 
+    /// The plans the sidebar lists, newest first. Archived plans are not here.
+    var activePlans: [Plan] {
+        plans.filter { !archivedIDs.contains($0.id) }
+    }
+
+    /// The archived plans, newest first. The sidebar shows its Archived section
+    /// only when this is not empty.
+    var archivedPlans: [Plan] {
+        plans.filter { archivedIDs.contains($0.id) }
+    }
+
+    func isArchived(_ plan: Plan) -> Bool { archivedIDs.contains(plan.id) }
+
     /// Plans grouped by project, for the sidebar. Plans with no project fall
-    /// into a final "Other" group.
+    /// into a final "Other" group. An archived plan is not in any group; it
+    /// sits in the Archived section instead.
     var groupedByProject: [(project: String, plans: [Plan])] {
-        let groups = Dictionary(grouping: plans) { plan in
+        let groups = Dictionary(grouping: activePlans) { plan in
             plan.project.map { ($0 as NSString).lastPathComponent } ?? "Other"
         }
         return groups
@@ -108,9 +128,20 @@ final class PlanLibrary {
 
     // MARK: Comments
 
-    func addComment(_ comment: Comment) {
+    /// Saves a comment, and copies its pictures into the plan folder first, so
+    /// the comment points at files Flow owns.
+    func addComment(_ comment: Comment, images: [URL] = []) {
+        var comment = comment
+        if !images.isEmpty, let folder = paths.folder(for: comment.planID) {
+            comment.images = try? attachmentStore.attach(images, to: folder)
+        }
         try? commentStore.add(comment)
         reloadComments()
+    }
+
+    /// Where a comment's picture is on disk, for the thumbnail on its card.
+    func imageURL(_ attachment: Attachment, planID: UUID) -> URL? {
+        attachmentStore.url(of: attachment, planID: planID)
     }
 
     func deleteComment(_ comment: Comment) {
@@ -128,6 +159,44 @@ final class PlanLibrary {
     func resolve(_ comment: Comment) {
         try? commentStore.setStatus(.resolved, id: comment.id, planID: comment.planID)
         reloadComments()
+    }
+
+    // MARK: The archive
+
+    /// Moves a plan out of the sidebar, or brings it back.
+    func setArchived(_ archived: Bool, plan: Plan) {
+        setArchived(archived, plans: [plan])
+    }
+
+    /// Moves many plans at once, and reloads once at the end.
+    func setArchived(_ archived: Bool, plans: [Plan]) {
+        for plan in plans where isArchived(plan) != archived {
+            try? planStore.setArchived(archived, id: plan.id)
+        }
+        reload()
+    }
+
+    /// A plan nobody changed for this long counts as old.
+    static let oldPlanAge: TimeInterval = 30 * 24 * 60 * 60
+
+    /// The plans Archive Old Plans moves: in the sidebar, unchanged for thirty
+    /// days, and with no comment that still waits for work. An open comment
+    /// waits for Claude, and an orphaned one waits for an answer too.
+    func oldPlans(now: Date = Date()) -> [Plan] {
+        activePlans.filter { plan in
+            now.timeIntervalSince(plan.updatedAt) > Self.oldPlanAge
+                && !comments(for: plan.id).contains { $0.status == .open || $0.status == .orphaned }
+        }
+    }
+
+    /// Archives every old plan in one step. `PlanStore.setArchived` writes the
+    /// archive mark and the history entry for each one, as for a single plan.
+    @discardableResult
+    func archiveOldPlans(now: Date = Date()) -> Int {
+        let old = oldPlans(now: now)
+        guard !old.isEmpty else { return 0 }
+        setArchived(true, plans: old)
+        return old.count
     }
 
     // MARK: Versions and diffs
@@ -164,6 +233,13 @@ final class PlanLibrary {
             }
         }
         return result
+    }
+
+    /// Moves the images staged for a new plan into that plan's folder, once
+    /// `flow-mcp` has made the folder.
+    func adoptStagedImages(into planID: UUID) {
+        guard let folder = paths.folder(for: planID) else { return }
+        try? attachmentStore.adoptStaged(into: folder)
     }
 
     func delete(_ plan: Plan) {

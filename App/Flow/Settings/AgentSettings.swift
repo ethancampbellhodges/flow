@@ -22,6 +22,14 @@ final class AgentSettings {
     var model: String {
         didSet { UserDefaults.standard.set(model, forKey: Keys.model) }
     }
+
+    /// The models the user can pick, as Claude Code aliases and their names.
+    /// Settings and the new plan sheet both offer this list.
+    static let models: [(alias: String, name: String)] = [
+        ("opus", "Opus"),
+        ("sonnet", "Sonnet"),
+        ("haiku", "Haiku"),
+    ]
     /// A ceiling on what one revision may spend. `nil` means no ceiling.
     var maximumSpendUSD: Double? {
         didSet {

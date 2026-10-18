@@ -1,4 +1,5 @@
 import Foundation
+import FlowCore
 import KokoroTTS
 import Qwen3TTS
 import SupertonicTTS
@@ -177,8 +178,8 @@ actor SupertonicSpeechEngine: SpeechEngine {
     }
 }
 
-/// Kokoro-82M on the Neural Engine. Kept as the alternative: the warmest voice
-/// of the two, with 54 voices to choose from.
+/// Kokoro-82M on the Neural Engine. The default engine: the warmest voice of
+/// the two, with 54 voices to choose from.
 actor KokoroSpeechEngine: SpeechEngine {
 
     nonisolated let name = "Kokoro 82M"
@@ -228,7 +229,8 @@ actor KokoroSpeechEngine: SpeechEngine {
 /// would otherwise read out as noise.
 enum SpeechText {
     static func prepare(_ text: String) -> String {
-        var out = text
+        // Names first, while the Markdown marks still show where a name ends.
+        var out = SpokenNames.expand(text)
         // Fenced code and inline code read badly aloud.
         out = out.replacingOccurrences(of: "```[\\s\\S]*?```", with: " ", options: .regularExpression)
         out = out.replacingOccurrences(of: "`([^`]*)`", with: "$1", options: .regularExpression)

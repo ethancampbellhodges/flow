@@ -62,6 +62,9 @@ public struct Comment: Codable, Identifiable, Sendable, Hashable {
     public var status: CommentStatus
     /// Claude's one-line explanation of what it changed.
     public var reply: String?
+    /// Pictures the user pinned with the comment. Optional, so every
+    /// `comments.json` written before this field still decodes.
+    public var images: [Attachment]?
 
     public init(
         id: UUID = UUID(),
@@ -73,7 +76,8 @@ public struct Comment: Codable, Identifiable, Sendable, Hashable {
         text: String,
         createdAt: Date = Date(),
         status: CommentStatus = .open,
-        reply: String? = nil
+        reply: String? = nil,
+        images: [Attachment]? = nil
     ) {
         self.id = id
         self.planID = planID
@@ -85,5 +89,6 @@ public struct Comment: Codable, Identifiable, Sendable, Hashable {
         self.createdAt = createdAt
         self.status = status
         self.reply = reply
+        self.images = images
     }
 }

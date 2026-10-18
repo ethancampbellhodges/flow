@@ -50,7 +50,7 @@ struct CommentSidebar: View {
 
     private var footer: some View {
         VStack(spacing: 8) {
-            if session.isRunning, case .working(let what) = session.state {
+            if session.isWorking(on: plan.id), case .working(let what) = session.state {
                 HStack(spacing: 6) {
                     ProgressView().controlSize(.small)
                     Text(what).font(.caption).foregroundStyle(.secondary)

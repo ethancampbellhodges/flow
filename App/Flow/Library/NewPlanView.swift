@@ -11,6 +11,8 @@ import AppKit
 struct NewPlanView: View {
 
     @Environment(ClaudeSession.self) private var session
+    @Environment(PlanLibrary.self) private var library
+    @Environment(AgentSettings.self) private var settings
     @Environment(\.dismiss) private var dismiss
 
     /// Remembered so the common case — planning the same project again — is
@@ -22,7 +24,7 @@ struct NewPlanView: View {
     @AppStorage("newPlan.kind") private var kindRaw = PlanKind.change.rawValue
 
     @State private var request = ""
-    @State private var sent = false
+    @State private var images: [URL] = []
     @FocusState private var focused: Bool
 
     private var kind: PlanKind { PlanKind(rawValue: kindRaw) ?? .change }
@@ -44,7 +46,8 @@ struct NewPlanView: View {
             modeRow
             projectRow
             editor
-            if sent { AgentActivityView() }
+            // A picture is evidence. Claude reads each one before it plans.
+            ImageWell(urls: $images)
             Divider()
             buttons
         }
@@ -54,18 +57,14 @@ struct NewPlanView: View {
             if projectPath.isEmpty { projectPath = recents.first ?? "" }
             focused = true
         }
-        // The plan lands on disk, the watcher notices, and the presenter opens.
-        .onChange(of: session.state) { _, state in
-            if sent, state == .idle { dismiss() }
-        }
     }
 
     private var header: some View {
         VStack(alignment: .leading, spacing: 4) {
             Text(explaining ? "New Explanation" : "New Plan").font(.title2.weight(.semibold))
             Text(explaining
-                 ? "Ask a question. Claude reads the project, writes the explanation, and presents it here."
-                 : "Describe the change. Claude reads the project, writes the plan, and presents it here.")
+                 ? "Ask a question. Claude reads the project and writes the explanation. This box closes at once."
+                 : "Describe the change. Claude reads the project and writes the plan. This box closes at once.")
                 .font(.callout)
                 .foregroundStyle(.secondary)
         }
@@ -79,7 +78,6 @@ struct NewPlanView: View {
         }
         .pickerStyle(.segmented)
         .labelsHidden()
-        .disabled(sent)
         .accessibilityLabel("What to make")
     }
 
@@ -105,41 +103,46 @@ struct NewPlanView: View {
             Button("Choose…", action: chooseProject)
                 .controlSize(.small)
             Spacer()
+            modelPicker
         }
         .help(projectPath)
     }
 
-    private var editor: some View {
-        TextEditor(text: $request)
-            .font(.body)
-            .frame(minHeight: 120)
-            .focused($focused)
-            .disabled(sent)
-            .overlay(alignment: .topLeading) {
-                if request.isEmpty {
-                    Text(explaining ? "What do you want explained?" : "What should change, and why?")
-                        .foregroundStyle(.tertiary)
-                        .padding(.top, 8)
-                        .padding(.leading, 5)
-                        .allowsHitTesting(false)
-                }
+    /// The model Claude plans with. The choice is the same setting as in
+    /// Settings, so it stays for the next plan.
+    private var modelPicker: some View {
+        @Bindable var settings = settings
+        return Picker("Model", selection: $settings.model) {
+            ForEach(AgentSettings.models, id: \.alias) { model in
+                Text(model.name).tag(model.alias)
             }
-            .accessibilityLabel("What to plan")
+        }
+        .labelsHidden()
+        .fixedSize()
+        .help("The model Claude uses to write this plan")
+        .accessibilityLabel("Model")
+    }
+
+    private var editor: some View {
+        PromptEditor(
+            text: $request,
+            placeholder: explaining ? "What do you want explained?" : "What should change, and why?",
+            minHeight: 120
+        )
+        .focused($focused)
+        .accessibilityLabel("What to plan")
     }
 
     private var buttons: some View {
         HStack {
-            if case .failed = session.state {
-                Button("Try Again") { create() }
-            }
+            Text("The main screen shows the work.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
             Spacer()
-            Button("Cancel", role: .cancel) {
-                if session.isRunning { session.stop() }
-                dismiss()
-            }
-            .keyboardShortcut(.escape, modifiers: [])
+            Button("Cancel", role: .cancel) { dismiss() }
+                .keyboardShortcut(.escape, modifiers: [])
 
-            Button(sent ? "Working…" : (explaining ? "Explain" : "Create Plan")) { create() }
+            Button(explaining ? "Explain" : "Create Plan") { create() }
                 .buttonStyle(.borderedProminent)
                 .keyboardShortcut(.return, modifiers: .command)
                 .disabled(!canSend)
@@ -148,16 +151,23 @@ struct NewPlanView: View {
 
     // MARK: Actions
 
+    /// Sends the request and leaves. The plan does not exist yet, so there is
+    /// nothing here to wait for; DraftingView takes over on the main screen.
     private func create() {
         guard canSend else { return }
         remember(projectPath)
-        sent = true
         let text = request.trimmingCharacters(in: .whitespacesAndNewlines)
+        // The plan has no folder yet, so the pictures wait under the Flow root.
+        let store = AttachmentStore(paths: library.paths)
+        store.clearStaging()
+        let staged = (try? store.stage(images)) ?? []
+        let paths = staged.map(\.path)
         if explaining {
-            session.explain(request: text, projectPath: projectPath)
+            session.explain(request: text, projectPath: projectPath, imagePaths: paths)
         } else {
-            session.createPlan(request: text, projectPath: projectPath)
+            session.createPlan(request: text, projectPath: projectPath, imagePaths: paths)
         }
+        dismiss()
     }
 
     private func chooseProject() {

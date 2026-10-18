@@ -43,8 +43,14 @@ final class Narrator {
 
     /// The user's choice. Falls back to the system voice when Kokoro cannot run.
     var enabled = true
-    var choice: EngineChoice = .supertonic
-    var voice: String = SupertonicSpeechEngine.defaultVoice
+    /// Kokoro is the default. The choice and the voice are saved, so a pick
+    /// lasts after a relaunch.
+    var choice: EngineChoice = .kokoro {
+        didSet { UserDefaults.standard.set(choice.rawValue, forKey: Keys.engine) }
+    }
+    var voice: String = KokoroSpeechEngine.defaultVoice {
+        didSet { UserDefaults.standard.set(voice, forKey: Keys.voice) }
+    }
     /// Playback rate, not a synthesis setting.
     ///
     /// Asking a model to speak faster made it drop words: Supertonic divides
@@ -57,11 +63,19 @@ final class Narrator {
             let clamped = min(max(speed, Self.slowest), Self.fastest)
             if clamped != speed { speed = clamped; return }
             rateUnit.rate = clamped
+            // The user picks a speed once, not once per launch.
+            UserDefaults.standard.set(clamped, forKey: Keys.speed)
         }
     }
 
     static let slowest: Float = 0.75
     static let fastest: Float = 2.0
+
+    private enum Keys {
+        static let speed = "narrator.speed"
+        static let engine = "narrator.engine"
+        static let voice = "narrator.voice"
+    }
 
     /// Called when a slide's narration finishes, so the presenter can
     /// auto-advance.
@@ -98,6 +112,16 @@ final class Narrator {
     private var inFlight: [StepKey: Task<[SpeechAudio], Never>] = [:]
     private var currentStep: StepKey?
 
+    /// The pieces scheduled for the current step: the frames of audio in each,
+    /// and the share of the line each one says. The speed reader reads these
+    /// through `playbackFraction`. Ignored by observation, because they change
+    /// on every piece and no view draws them directly.
+    @ObservationIgnored private var scheduledPieces: [(frames: Double, share: Double)] = []
+    /// The size of the whole line: letters while the voice streams, seconds of
+    /// audio from the cache. The rest of the line can still be in synthesis
+    /// while the first piece plays.
+    @ObservationIgnored private var stepShare: Double = 0
+
     /// Held while a presentation is running. Without it macOS App Nap throttles
     /// Flow whenever its window is not in front, and the first sentence after a
     /// quiet spell takes ten seconds instead of one.
@@ -105,6 +129,15 @@ final class Narrator {
 
     init(paths: FlowPaths = .default) {
         self.paths = paths
+        // A stored speed of zero means nothing is stored yet.
+        let stored = UserDefaults.standard.float(forKey: Keys.speed)
+        if stored > 0 { speed = min(max(stored, Self.slowest), Self.fastest) }
+        let defaults = UserDefaults.standard
+        if let raw = defaults.string(forKey: Keys.engine), let saved = EngineChoice(rawValue: raw) {
+            choice = saved
+            // A voice belongs to one engine, so it only counts with its engine.
+            voice = defaults.string(forKey: Keys.voice) ?? saved.defaultVoice
+        }
         qwen3 = Qwen3SpeechEngine(cacheDirectory: paths.models)
         supertonic = SupertonicSpeechEngine(cacheDirectory: paths.models)
         kokoro = KokoroSpeechEngine(cacheDirectory: paths.models)
@@ -410,6 +443,7 @@ final class Narrator {
 
         var produced: [SpeechAudio] = []
         var started = false
+        let letters = pieces.map { Double($0.count) }
 
         for (index, piece) in pieces.enumerated() {
             guard let audio = await synthesize(piece, planID: planID) else { continue }
@@ -421,9 +455,10 @@ final class Narrator {
             if !started {
                 started = true
                 player.stop()
+                beginPieces(total: letters.reduce(0, +))
                 isSpeaking = true
             }
-            enqueue(audio, key: key, isLast: isLast)
+            enqueue(audio, key: key, isLast: isLast, share: letters[index])
             if index == 0 { player.play() }
         }
 
@@ -434,16 +469,19 @@ final class Narrator {
     private func schedule(_ chunks: [SpeechAudio], for key: StepKey) {
         guard !chunks.isEmpty else { return }
         player.stop()
+        // Every piece is known, so the length of the audio is the measure.
+        let lengths = chunks.map { Double($0.samples.count) / $0.sampleRate }
+        beginPieces(total: lengths.reduce(0, +))
         isSpeaking = true
         for (index, audio) in chunks.enumerated() {
-            enqueue(audio, key: key, isLast: index == chunks.count - 1)
+            enqueue(audio, key: key, isLast: index == chunks.count - 1, share: lengths[index])
         }
         player.play()
     }
 
     /// Appends one chunk to the player's queue. `AVAudioPlayerNode` plays
     /// scheduled buffers back to back, so the sentences join seamlessly.
-    private func enqueue(_ audio: SpeechAudio, key: StepKey, isLast: Bool) {
+    private func enqueue(_ audio: SpeechAudio, key: StepKey, isLast: Bool, share: Double) {
         do {
             try startIfNeeded()
         } catch {
@@ -452,6 +490,7 @@ final class Narrator {
         }
         // Converted to the graph's format, never the other way round.
         guard let buffer = audio.makeBuffer(in: renderFormat) else { return }
+        scheduledPieces.append((Double(buffer.frameLength), share))
         player.scheduleBuffer(buffer, at: nil) { [weak self] in
             guard isLast else { return }
             Task { @MainActor in
@@ -460,6 +499,40 @@ final class Narrator {
                 self.onFinishedSpeaking?()
             }
         }
+    }
+
+    /// Starts the measure for a new step. Called just after `player.stop()`,
+    /// which sets the player's clock back to zero.
+    private func beginPieces(total: Double) {
+        scheduledPieces = []
+        stepShare = total
+    }
+
+    /// How far the voice is through one step, from 0 to 1. Nil when the voice
+    /// says another step, or nothing.
+    ///
+    /// The player counts the frames it has played. Inside one piece, the
+    /// played frames give the share of that piece. Each piece then counts by
+    /// its share of the line, so the fraction does not reach 1 while the rest
+    /// of the line is still in synthesis.
+    func playbackFraction(slideID: UUID, step: Int) -> Double? {
+        guard enabled, currentStep == StepKey(slideID: slideID, step: step),
+              !scheduledPieces.isEmpty, stepShare > 0 else { return nil }
+        guard let nodeTime = player.lastRenderTime,
+              let playerTime = player.playerTime(forNodeTime: nodeTime) else { return 0 }
+        let played = Double(max(playerTime.sampleTime, 0))
+
+        var start = 0.0
+        var said = 0.0
+        for piece in scheduledPieces {
+            if played < start + piece.frames {
+                said += piece.share * (played - start) / max(piece.frames, 1)
+                return min(said / stepShare, 1)
+            }
+            start += piece.frames
+            said += piece.share
+        }
+        return min(said / stepShare, 1)
     }
 
     /// Splits narration into at most two pieces: the first sentence, then
@@ -538,7 +611,10 @@ final class Narrator {
         // slide narrated in that window should wait for it rather than settle
         // for the system voice — waiting a moment is better than the wrong
         // voice.
-        if !isEngineReady, choice != .system, let preparation {
+        // A model that is not on disk yet is downloading. That can take
+        // minutes, so the system voice speaks at once instead.
+        if !isEngineReady, choice != .system, let preparation,
+           installedBytes(of: SpeechModel.model(for: choice)) != nil {
             status = "Waiting for \(SpeechModel.model(for: choice).name)"
             _ = try? await withTimeout(seconds: Self.preparationWait) {
                 await preparation.value

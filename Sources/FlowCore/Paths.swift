@@ -12,6 +12,8 @@ import Foundation
 ///         comments.json
 ///         session.json       which Claude session revises this plan
 ///         history.jsonl      append-only: everything that ever happened
+///         archived.json      present only while the plan is archived
+///         images/            pictures attached to the plan or its comments
 ///         versions/
 ///           v1.json
 ///           v2.json
@@ -29,6 +31,15 @@ public struct PlanFolder: Sendable, Hashable {
     public var sessionFile: URL { url.appendingPathComponent("session.json") }
     public var historyFile: URL { url.appendingPathComponent("history.jsonl") }
     public var versionsDirectory: URL { url.appendingPathComponent("versions", isDirectory: true) }
+    /// Every picture attached to this plan or to one of its comments.
+    public var imagesDirectory: URL { url.appendingPathComponent("images", isDirectory: true) }
+    /// Present only while the plan is archived. The file holds the date.
+    public var archiveFile: URL { url.appendingPathComponent("archived.json") }
+
+    /// True while the marker file is on disk.
+    public var isArchived: Bool {
+        FileManager.default.fileExists(atPath: archiveFile.path)
+    }
 
     public func versionFile(_ version: Int) -> URL {
         versionsDirectory.appendingPathComponent("v\(version).json")
@@ -76,6 +87,10 @@ public struct FlowPaths: Sendable, Hashable {
     public var plans: URL { root.appendingPathComponent("plans", isDirectory: true) }
     public var models: URL { root.appendingPathComponent("models", isDirectory: true) }
 
+    /// Holds images attached to a plan that does not exist yet. `flow-mcp`
+    /// makes the plan folder, so a new plan's pictures wait here first.
+    public var staging: URL { root.appendingPathComponent("staging", isDirectory: true) }
+
     /// `present_plan` writes here. The app treats a change as "open this now".
     public var presentSignal: URL { root.appendingPathComponent("present.json") }
 
@@ -111,7 +126,7 @@ public struct FlowPaths: Sendable, Hashable {
     }
 
     public func createDirectories() throws {
-        for directory in [root, plans, models] {
+        for directory in [root, plans, models, staging] {
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         }
     }

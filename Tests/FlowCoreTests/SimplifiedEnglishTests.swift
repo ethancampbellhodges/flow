@@ -71,8 +71,8 @@ import Testing
         )
         let files = Slide(
             title: "Files",
-            kind: .files,
-            files: Array(repeating: "Sources/FlowCore/AVeryLongFileNameIndeed.swift", count: 30)
+            kind: .bullets,
+            bullets: Array(repeating: "Sources/FlowCore/AVeryLongFileNameIndeed.swift", count: 30)
         )
         #expect(SimplifiedEnglish.findings(in: mermaid).isEmpty)
         #expect(SimplifiedEnglish.findings(in: code).isEmpty)

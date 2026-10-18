@@ -17,6 +17,8 @@ struct MermaidView: NSViewRepresentable {
     let revealIndex: Int
     /// Diagram text scales with the rest of the slide.
     let fontSize: Double
+    /// What this diagram adds to the diagram before it. Those parts get a mark.
+    var change: MermaidSource.DiagramChange? = nil
     let onNodeClick: (String, String) -> Void
 
     @Environment(\.colorScheme) private var colorScheme
@@ -42,6 +44,8 @@ struct MermaidView: NSViewRepresentable {
             "\(colorScheme)",
             commentedNodeIDs.sorted().joined(separator: ","),
             stepsJSON,
+            messagesJSON,
+            changeJSON,
             "\(fontSize)",
             "\(reduceMotion)",
         ].joined(separator: "|")
@@ -64,6 +68,8 @@ struct MermaidView: NSViewRepresentable {
                 dark: colorScheme == .dark,
                 commented: commentedNodeIDs,
                 stepsJSON: stepsJSON,
+                messagesJSON: messagesJSON,
+                changeJSON: changeJSON,
                 step: revealIndex,
                 fontSize: fontSize,
                 still: reduceMotion
@@ -79,6 +85,25 @@ struct MermaidView: NSViewRepresentable {
         return String(decoding: data, as: UTF8.self)
     }
 
+    /// The two ends of every sequence message, in the order Mermaid draws them.
+    /// A message carries no id in the SVG, so the page matches it by position.
+    private var messagesJSON: String {
+        let pairs = MermaidSource.messages(in: source).map { [$0.from, $0.to] }
+        guard let data = try? JSONSerialization.data(withJSONObject: pairs) else { return "[]" }
+        return String(decoding: data, as: UTF8.self)
+    }
+
+    /// The new actor ids and the positions of the new messages, as JSON the
+    /// page reads.
+    private var changeJSON: String {
+        let object: [String: Any] = [
+            "nodes": (change?.addedNodes ?? []).sorted(),
+            "messages": (change?.addedMessages ?? []).sorted(),
+        ]
+        guard let data = try? JSONSerialization.data(withJSONObject: object) else { return "{}" }
+        return String(decoding: data, as: UTF8.self)
+    }
+
     // MARK: The page
 
     static func page(
@@ -86,6 +111,8 @@ struct MermaidView: NSViewRepresentable {
         dark: Bool,
         commented: [String],
         stepsJSON: String,
+        messagesJSON: String,
+        changeJSON: String,
         step: Int,
         fontSize: Double,
         still: Bool
@@ -93,6 +120,10 @@ struct MermaidView: NSViewRepresentable {
         let text = dark ? "#e6e6e6" : "#1c1c1e"
         let line = dark ? "#8a8a8e" : "#6c6c70"
         let fill = dark ? "#2c2c2e" : "#f2f2f7"
+        // The library marks a new slide green, so a new part of a diagram is
+        // green too. Blue already marks the current step.
+        let added = dark ? "#30d158" : "#248a3d"
+        let addedFill = dark ? "rgba(48, 209, 88, 0.22)" : "rgba(52, 199, 89, 0.18)"
         let commentedJSON = (try? String(
             decoding: JSONSerialization.data(withJSONObject: commented), as: UTF8.self
         )) ?? "[]"
@@ -115,18 +146,29 @@ struct MermaidView: NSViewRepresentable {
                          viewBox, and would otherwise be cut at the edge. The
                          padding above gives it room. */
                       overflow: visible; }
-          .node, .cluster, .edgePath, .edgeLabel, .messageText, .flowchart-link {
+          .node, .cluster, .edgePath, .edgeLabel, .messageText, .messageLine0,
+          .messageLine1, .flowchart-link, .flow-actor {
             transition: \(still ? "none" : "opacity .28s ease");
           }
           .flow-dim { opacity: 0.18; }
           .flow-current rect, .flow-current polygon, .flow-current circle,
-          .flow-current path { stroke: #0a84ff !important; stroke-width: 3px !important; }
-          /* A node is clickable, and says so. */
-          .node, .cluster { cursor: pointer; }
+          .flow-current path, .flow-current line {
+            stroke: #0a84ff !important; stroke-width: 3px !important; }
+          /* A node is clickable, and says so. An actor is a node here too. */
+          .node, .cluster, .flow-actor { cursor: pointer; }
           .node:hover rect, .node:hover polygon, .node:hover circle,
           .node:hover path { stroke-width: 2.5px !important; }
           .flow-commented rect, .flow-commented polygon, .flow-commented circle,
-          .flow-commented path { stroke: #ff9500 !important; stroke-width: 2.5px !important; }
+          .flow-commented path, .flow-commented line {
+            stroke: #ff9500 !important; stroke-width: 2.5px !important; }
+          /* A part the after diagram adds. The fill and the text carry the
+             mark, so the blue stroke of the current step still shows. */
+          .flow-new rect, .flow-new polygon, .flow-new circle {
+            fill: \(addedFill) !important; }
+          .flow-new text, .flow-new tspan, text.flow-new {
+            fill: \(added) !important; font-weight: 600; }
+          line.flow-new, path.flow-new, .flow-new line {
+            stroke: \(added) !important; stroke-width: 2.5px !important; }
           #error { color: #ff453a; font: 13px -apple-system, system-ui; padding: 12px; }
         </style>
         <script src="mermaid.min.js"></script>
@@ -136,6 +178,10 @@ struct MermaidView: NSViewRepresentable {
           <script>
           const commented = \(commentedJSON);
           const steps = \(stepsJSON);
+          /* The two ends of each sequence message, in drawing order. */
+          const messages = \(messagesJSON);
+          /* What this diagram adds to the one before it. */
+          const added = \(changeJSON);
           /* Every node id in the picture, in the author's own spelling. An edge
              id joins two of them, and either one may hold an underscore, so the
              ids themselves are the only safe way to split it. */
@@ -167,6 +213,27 @@ struct MermaidView: NSViewRepresentable {
             return null;
           }
 
+          /* A sequence diagram draws an actor, not a node, so the node rules
+             above find nothing in it. Mermaid writes the author's own id into a
+             name attribute on the actor's shapes, and the label sits in the
+             same group, so the group is what lights and dims. */
+          function actors() {
+            const found = [];
+            const seen = [];
+            document.querySelectorAll('[name]').forEach(function (part) {
+              const id = part.getAttribute('name');
+              if (!id) return;
+              const group = part.classList.contains('actor-line')
+                ? part
+                : (part.parentNode || part);
+              if (seen.indexOf(group) !== -1) return;
+              seen.push(group);
+              group.classList.add('flow-actor');
+              found.push({ id: id, group: group });
+            });
+            return found;
+          }
+
           /* Lights the nodes of one step, keeps the earlier ones lit, and dims
              everything the reader has not reached. With no steps the whole
              picture stays lit. */
@@ -180,6 +247,10 @@ struct MermaidView: NSViewRepresentable {
               const id = authorID(node);
               node.classList.toggle('flow-dim', seen[id] === undefined);
               node.classList.toggle('flow-current', seen[id] === index);
+            });
+            actors().forEach(function (actor) {
+              actor.group.classList.toggle('flow-dim', seen[actor.id] === undefined);
+              actor.group.classList.toggle('flow-current', seen[actor.id] === index);
             });
 
             /* A link belongs to the later of the two nodes it joins, so it is
@@ -197,6 +268,40 @@ struct MermaidView: NSViewRepresentable {
                 labels[position].classList.toggle('flow-dim', !lit);
               }
             });
+
+            /* A sequence message has no id at all, so it is matched by its
+               position. Only dim when the counts agree, because a wrong pairing
+               would dim the arrow the reader is on. */
+            const lines = document.querySelectorAll('.messageLine0, .messageLine1');
+            const texts = document.querySelectorAll('.messageText');
+            if (messages.length === lines.length) {
+              messages.forEach(function (pair, position) {
+                const lit = seen[pair[0]] !== undefined && seen[pair[1]] !== undefined;
+                lines[position].classList.toggle('flow-dim', !lit);
+                if (texts.length === lines.length) {
+                  texts[position].classList.toggle('flow-dim', !lit);
+                }
+              });
+            }
+          }
+
+          /* Marks the actors and the messages the diagram adds. A message is
+             matched by position, so only mark when the counts agree. */
+          function markChange() {
+            const nodes = added.nodes || [];
+            const positions = added.messages || [];
+            actors().forEach(function (actor) {
+              actor.group.classList.toggle('flow-new', nodes.indexOf(actor.id) !== -1);
+            });
+            const lines = document.querySelectorAll('.messageLine0, .messageLine1');
+            const texts = document.querySelectorAll('.messageText');
+            if (messages.length !== lines.length) return;
+            positions.forEach(function (position) {
+              if (lines[position]) lines[position].classList.add('flow-new');
+              if (texts.length === lines.length && texts[position]) {
+                texts[position].classList.add('flow-new');
+              }
+            });
           }
 
           function wire() {
@@ -210,6 +315,18 @@ struct MermaidView: NSViewRepresentable {
                 send(id, label);
               });
             });
+            actors().forEach(function (actor) {
+              known.push(actor.id);
+              const label = (actor.group.textContent || '').trim() || actor.id;
+              if (commented.indexOf(actor.id) !== -1) {
+                actor.group.classList.add('flow-commented');
+              }
+              actor.group.addEventListener('click', function (event) {
+                event.preventDefault();
+                send(actor.id, label);
+              });
+            });
+            markChange();
             applyStep(\(step));
           }
           try {

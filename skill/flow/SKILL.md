@@ -30,9 +30,9 @@ purpose differs.
 
 ## Publishing a plan
 
-Call `present_plan`. It creates the plan and opens it on screen.
-
-Write slides for a person watching and listening, not for a document reader.
+Call `present_plan`. It creates the plan and opens it on screen. Write slides
+for a person who watches and listens, not for a document reader. Start from
+the template at the end of this section.
 
 ### Name the real code
 
@@ -40,34 +40,64 @@ A plan that only describes intent is hard to argue with. Read the project
 first, then write the plan against what is there:
 
 - **Name the files, the types and the functions** the change touches.
-- **Add a `files` slide** with those paths. Say which paths are new files.
-- **Add a `code` slide** with one sample of the change, 20 lines at most. Show
-  one edit, not every edit.
+- **Name those paths in the bullets** of the slides that change them. Say which
+  paths are new files.
+- **Put a context slide second**, right after the title: a `prose` or `bullets`
+  slide.
 - **Add two `diagram` slides**: the flow today, then the flow after the change.
-- **Keep the same Mermaid node ids in both diagrams**, so the reader sees what
-  moved.
+  Keep the same Mermaid node ids in both. Flow compares the two and marks what
+  the second one adds.
+- **Add a `code` slide** with one sample of the change, 20 lines at most.
+- **End with a slide titled `Risks`**, then the quiz.
 
-`present_plan` counts these and reports what is missing. It never refuses a
+`present_plan` checks these and reports what is missing. It never refuses a
 plan; you decide what the plan needs.
 
-## Explaining code
+### The author rules
 
-Call `explain_in_flow` when the user asks how something works. It takes the
-same arguments as `present_plan` and writes the same kind of slides.
+The MCP tools and Flow's own Claude session hand you these same words. A test
+keeps this copy in step with them.
 
-An explanation describes code that exists. It never proposes a change. So:
+Tell a change plan as a story. Give every slide but a quiz slide a beat, in
+this order: situation, complication, resolution, risk. A situation slide says
+how the code works today. A complication slide says what is wrong with that. A
+resolution slide says what the change does. A risk slide says what could go
+wrong.
 
-- **Open with a `title` slide that names the question.**
-- **Draw the parts and the calls between them** on a `diagram` slide.
-- **Show the real function or type** on a `code` slide, 20 lines at most.
-- **Name the files that hold the concept** on a `files` slide.
-- Give every Mermaid node a stable id, as for a plan.
+Frame every slide as a question and its answer. Put the question the slide
+answers in question. Ask the high-level question on the title slide. Each later
+slide asks about one part, or about why that part matters. Flow shows the
+question above the title and speaks it first. A quiz slide needs no question,
+because it already asks one.
 
-The user pins a question to a bullet or a diagram node and presses **Answer My
-Questions**. The question reaches you through `get_comments`, and you answer it
-with `revise_plan`, exactly as for a change plan.
+Match the narration to the slide. A bullet is a short phrase of 8 words at
+most. It names the point and stops. Write one stepNotes line for every bullet,
+in the same order. Open each line with that bullet's own words, then add one
+sentence the bullet does not say. Flow speaks line i as it reveals bullet i, so
+the reader hears what they read. Walk a diagram the same way with diagramSteps.
+Keep notes for the title, prose and code slides, which reveal at once.
 
-### Write every plan in Simplified Technical English
+Signpost every slide. The first spoken line says what the slide covers, in
+words the title does not already hold. The last spoken line names what the next
+slide covers, so the listener never drifts.
+
+End a change plan with three to five quiz slides, after the risks slide. Each
+one asks about an important point, never a detail. Put four choices in bullets,
+the zero-based index of the right choice in answer, why it is right in reason,
+and the title of the slide that teaches it in source. Write two stepNotes
+lines: the first asks the question, the second explains the answer.
+
+Two more points the checks cannot see:
+
+- **No Markdown, no code and no file paths in a spoken line.** The voice reads
+  a path one character at a time.
+- **A line that wanders off its bullet** is the worst thing you can do to a
+  slide.
+
+The presenter shows the beat of each slide as its chapter. The listener can
+turn the quiz off, and a wrong answer offers a jump back to the `source` slide.
+
+### Write in Simplified Technical English
 
 Plans are read aloud and read on a screen, so the words have to be plain.
 Follow ASD-STE100:
@@ -77,117 +107,43 @@ Follow ASD-STE100:
 - **One idea per sentence.** If it needs "and", it is two sentences.
 - **Active voice only.** "The app writes the file", never "the file is written".
 - **Simple present tense** wherever it works.
-- **One meaning per word, one word per meaning.** Pick a term and keep it. If a
-  thing is a "plan", it is never later a "document" or a "deck".
+- **One meaning per word, one word per meaning.** If a thing is a "plan", it is
+  never later a "document" or a "deck".
 - **Three nouns together at most.** Not "plan revision comment anchor logic".
 - **Keep the articles.** "The store writes the file", not "Store writes file".
 - **Start an instruction with its verb.** "Write the store first."
-- **No slang, no idioms, no metaphors.** Nothing "under the hood" or "out of
-  the box".
+- **No slang, no idioms, no metaphors.**
 - **Avoid `-ing` where a simple verb works.** "It writes", not "it is writing".
 
-This applies to slide titles, bullets, body text and the spoken notes. It does
-not apply to code, Mermaid source or file paths.
+This applies to titles, bullets, body text and spoken lines. It does not apply
+to code, Mermaid source or file paths.
+
+### Slides
 
 - **One idea per slide.** If a slide needs "and", it is two slides.
-- **Start with a `title` slide.** Name the plan and say why it exists in one or
-  two sentences.
-- **3 to 5 bullets, never more.**
-- **Use a `diagram` slide** for architecture, data flow, or a sequence. A
-  picture of how the pieces connect is the main thing Flow adds over the
-  terminal.
-- **Use a `files` slide** to list the paths you will change.
-- **`body` takes real Markdown.** Separate paragraphs with a blank line; lists,
-  numbered steps, block quotes and fenced code all render as their own blocks. A
-  `prose` slide scrolls, so it can carry a few paragraphs when the idea needs
-  them — but a slide that needs five is still two slides.
-- **Keep `code` slides under 20 lines.** Show the shape, not the whole file.
+- **Three to five bullets on a bullets slide, never more.**
+- **`body` takes real Markdown.** A `prose` slide scrolls, but a slide that
+  needs five paragraphs is still two slides.
 - Pass `project` as the absolute working directory. Flow uses it to group plans
   and to run revisions in the right place.
 
-### The narration matches the slide
+### Mermaid
 
-This is the rule that decides whether a plan is easy to follow. Flow reveals one
-bullet at a time and speaks one line at a time. The two must be the same idea.
-
-- **A bullet is a phrase, not a sentence. 8 words at most.** It names the point.
-  It does not explain it.
-- **Write one `stepNotes` line for every bullet, in the same order.** Flow
-  speaks line 1 as it reveals bullet 1, and so on down the slide.
-- **Open each line with that bullet's own words.** Then add one sentence the
-  bullet does not say. The person reads the point and hears the point, and then
-  hears more. That is what makes a slide easy to follow.
-- **Never write a line that ignores or contradicts its bullet.** A line that
-  wanders off the point is the single worst thing you can do to a slide.
-- **Use `stepNotes` on a `files` slide too**, one line per path.
-- **Keep `notes` for `title`, `prose` and `code` slides.** Those reveal at once,
-  so they take one spoken passage of two or three sentences.
-- **No Markdown, no code and no file paths in a spoken line.** A path is read
-  character by character.
-
-A bullet slide, written correctly:
-
-```json
-{
-  "kind": "bullets",
-  "title": "Three steps",
-  "bullets": [
-    "Pin a comment to a bullet",
-    "Store it beside the plan",
-    "Rewrite the slides it points at"
-  ],
-  "stepNotes": [
-    "Pin a comment to a bullet. The comment holds the text it points at, so it stays put.",
-    "Store it beside the plan. The comments live in their own file, next to plan.json.",
-    "Rewrite the slides it points at. Every other slide keeps its id, so the other comments stay anchored."
-  ]
-}
-```
-
-### Mermaid: keep node ids stable
-
-The user can pin a comment to a diagram node, and the comment stays anchored by
-that node's id. So:
-
-- Give every node a short, meaningful id: `store`, `mcp`, `presenter`.
-- Never renumber or rename ids between revisions. Change labels freely.
+- **Prefer a `sequenceDiagram`.** Most of what a plan explains is an order of
+  calls. Use a flowchart only for a structure that has no order, and then
+  prefer `graph LR`.
+- **Give every node a short, meaningful id**: `store`, `mcp`, `app`. A comment
+  pinned to a node stays anchored by that id.
+- **Never rename ids between revisions,** or between the today and after
+  diagrams. Change labels freely.
+- **Give every diagram slide 3 to 5 `diagramSteps`.** Each step names the ids
+  it lights, from your own source, and carries its spoken line. Flow dims the
+  rest.
 - Do not wrap the source in a ``` fence.
 
-### Mermaid: walk the picture
+### The template
 
-A whole diagram at once is a wall. **Give every `diagram` slide
-`diagramSteps`.** Each step names the node ids it lights, and carries the line
-Flow speaks at that step. Flow dims the rest, so the person looks where the
-voice points.
-
-- **3 to 5 steps.** Follow the path the data takes.
-- **Name ids from your own Mermaid source.** Flow reports an id the picture does
-  not hold.
-- A link appears with the node it points at, so name the target node in the step
-  that draws that link.
-- **Prefer `graph LR`, or a short `graph TD`.** Flow scales a diagram to fill the
-  slide, so a tall graph ends up with small text.
-
-```json
-{
-  "kind": "diagram",
-  "title": "The flow today",
-  "mermaid": "graph LR\n  app[Flow app] --> plans[(plans)]\n  mcp[flow-mcp] --> plans",
-  "diagramSteps": [
-    { "nodes": ["app"], "notes": "The Flow app is where the person reads the plan." },
-    { "nodes": ["plans"], "notes": "It reads the plans from disk. That is all it does today." },
-    { "nodes": ["mcp"], "notes": "The MCP server writes those same files. Nothing comes back the other way." }
-  ]
-}
-```
-
-```
-graph LR
-  app[Flow app] --> mcp[flow-mcp]
-  mcp --> files[(plan files)]
-```
-
-### A worked example
+Copy this shape. The beats run in order, and every slide passes the checks.
 
 ```json
 {
@@ -197,68 +153,157 @@ graph LR
   "slides": [
     {
       "kind": "title",
+      "beat": "situation",
+      "question": "How can the user answer a plan?",
       "title": "Add the review loop",
       "body": "Comments in, revisions out.",
-      "notes": "This plan adds a review loop. The user pins comments to slides, and I revise the plan from them."
+      "notes": "This plan lets the user comment on a plan and get a revision back. First, how plans work today."
+    },
+    {
+      "kind": "prose",
+      "beat": "situation",
+      "question": "What happens to a plan today?",
+      "title": "How plans work today",
+      "body": "Claude writes a plan, and Flow shows it as slides. The user reads the plan, but cannot answer it.",
+      "notes": "Today a plan travels one way only. Claude writes it, and the user only watches. Next, a picture of that flow."
+    },
+    {
+      "kind": "diagram",
+      "beat": "situation",
+      "question": "Where does a plan travel today?",
+      "title": "The flow today",
+      "mermaid": "sequenceDiagram\n  participant claude as Claude\n  participant mcp as flow-mcp\n  participant app as Flow app\n  claude->>mcp: present_plan\n  mcp->>app: the plan on disk",
+      "diagramSteps": [
+        { "nodes": ["claude", "mcp"], "notes": "This picture shows how a plan travels today. Claude sends the slides to the MCP server." },
+        { "nodes": ["app"], "notes": "The app shows the plan. Nothing travels back to Claude. Next, why that is a problem." }
+      ]
     },
     {
       "kind": "bullets",
+      "beat": "complication",
+      "question": "Why is that a problem?",
+      "title": "Why one way is not enough",
+      "bullets": [
+        "The user cannot answer a slide",
+        "A terminal note loses its slide",
+        "Claude cannot see what the user wants"
+      ],
+      "stepNotes": [
+        "The user cannot answer a slide. The app has no place to write an answer.",
+        "A terminal note loses its slide. The user must say again which point they mean.",
+        "Claude cannot see what the user wants. So the next version repeats the same gaps. Next, the change that fixes this."
+      ]
+    },
+    {
+      "kind": "bullets",
+      "beat": "resolution",
+      "question": "What does the change do?",
       "title": "Three steps",
       "bullets": [
         "Pin a comment to a bullet",
-        "Store it beside the plan",
-        "Rewrite the slides it points at"
+        "Store it in Sources/FlowCore/CommentStore.swift",
+        "Revise the slides it points at"
       ],
       "stepNotes": [
         "Pin a comment to a bullet. The user can also pin one to a diagram node.",
-        "Store it beside the plan. The comment quotes the text it points at, so it stays put.",
-        "Rewrite the slides it points at. Every other slide keeps its id, so the other comments stay anchored."
+        "Store it in a new file, CommentStore. The comment quotes the text it points at.",
+        "Revise the slides it points at. Every other slide keeps its id. Next, the same picture after the change."
       ]
     },
     {
       "kind": "diagram",
-      "title": "The flow today",
-      "mermaid": "graph LR\\n  app[Flow app] --> plans[(plans)]\\n  mcp[flow-mcp] --> plans",
-      "diagramSteps": [
-        { "nodes": ["app"], "notes": "The Flow app is where the person reads the plan." },
-        { "nodes": ["plans"], "notes": "It reads the plans from disk. That is all it does today." },
-        { "nodes": ["mcp"], "notes": "The MCP server writes those same files. Nothing comes back the other way." }
-      ]
-    },
-    {
-      "kind": "diagram",
+      "beat": "resolution",
+      "question": "Where does a comment travel after the change?",
       "title": "The flow after the change",
-      "mermaid": "graph LR\\n  app[Flow app] --> comments[(comments)]\\n  comments --> mcp[flow-mcp]\\n  mcp --> plans[(plans)]",
+      "mermaid": "sequenceDiagram\n  participant claude as Claude\n  participant mcp as flow-mcp\n  participant app as Flow app\n  participant comments as the comments file\n  claude->>mcp: present_plan\n  mcp->>app: the plan on disk\n  app->>comments: pin a comment\n  claude->>comments: get_comments",
       "diagramSteps": [
-        { "nodes": ["app", "comments"], "notes": "The app writes comments to disk. That file is new." },
-        { "nodes": ["mcp"], "notes": "The MCP server reads them. It is the first time anything travels back." },
-        { "nodes": ["plans"], "notes": "It writes a new version of the plan, and archives the old one." }
+        { "nodes": ["claude", "mcp", "app"], "notes": "This picture keeps the same parts and adds one. Claude still sends the plan through the MCP server." },
+        { "nodes": ["comments"], "notes": "The comments file is new. The app writes each comment there, and Claude reads it. Next, the new type in code." }
       ]
     },
     {
       "kind": "code",
-      "title": "One new field",
+      "beat": "resolution",
+      "question": "What does a comment hold?",
+      "title": "One new type",
       "code": {
         "language": "swift",
-        "text": "public struct Comment: Codable {\n    public var anchor: Anchor\n    public var status: CommentStatus\n}"
+        "text": "public struct Comment: Codable {\n    public var anchor: Anchor\n    public var text: String\n    public var status: CommentStatus\n}"
       },
-      "notes": "A comment carries the text it points at and its status. That is the whole record."
+      "notes": "This sample is the core of the change. A comment carries its anchor, its text and its status. Next, what could go wrong."
     },
     {
-      "kind": "files",
-      "title": "Files this change touches",
-      "files": [
-        "Sources/FlowCore/Comment.swift",
-        "Sources/FlowCore/CommentStore.swift"
+      "kind": "bullets",
+      "beat": "risk",
+      "question": "What could go wrong?",
+      "title": "Risks",
+      "bullets": [
+        "A revision can remove quoted text",
+        "Old plans have no comments file",
+        "Two writers can race on one file"
       ],
       "stepNotes": [
-        "Comment is a new file. It holds one record: the anchor and the status.",
-        "CommentStore is new too. It reads and writes the comments file beside the plan."
+        "A revision can remove quoted text. The comment then becomes orphaned, and Claude must answer it.",
+        "Old plans have no comments file. The store reads a missing file as no comments.",
+        "Two writers can race on one file. The store writes the whole file at once. Next, three questions on the main points."
+      ]
+    },
+    {
+      "kind": "quiz",
+      "title": "Where comments live",
+      "bullets": ["In plan.json", "In their own file", "In the app only", "In git"],
+      "answer": 1,
+      "reason": "Comments live in their own file, so a revision of the plan keeps them.",
+      "source": "Three steps",
+      "stepNotes": [
+        "Where do the comments live? Pick one of the four choices.",
+        "Comments live in their own file. A revision rewrites the plan, but it never touches the comments."
+      ]
+    },
+    {
+      "kind": "quiz",
+      "title": "What the new diagram adds",
+      "bullets": ["A comments file", "A second server", "A database", "A web page"],
+      "answer": 0,
+      "reason": "The after diagram adds the comments file. Every other part stays the same.",
+      "source": "The flow after the change",
+      "stepNotes": [
+        "What part does the after diagram add? Pick one of the four choices.",
+        "It adds the comments file. Every other part stays the same."
+      ]
+    },
+    {
+      "kind": "quiz",
+      "title": "What a revision can break",
+      "bullets": ["The plan id", "The quoted text of a comment", "The project path", "The slide count"],
+      "answer": 1,
+      "reason": "A revision can remove the text a comment quotes. That comment becomes orphaned.",
+      "source": "Risks",
+      "stepNotes": [
+        "What can a revision break? Pick one of the four choices.",
+        "A revision can remove the text a comment quotes. Claude must then answer the orphaned comment."
       ]
     }
   ]
 }
 ```
+
+## Explaining code
+
+Call `explain_in_flow` when the user asks how something works. It takes the
+same arguments as `present_plan` and writes the same kind of slides, but an
+explanation describes code that exists. It never proposes a change. So:
+
+- **Open with a `title` slide that names the question**, then a context slide.
+- **Leave out the story beats, the risks slide and the quiz.** Those belong to
+  a change.
+- **Draw the parts and the calls between them** on a `diagram` slide.
+- **Show the real function or type** on a `code` slide, 20 lines at most.
+- **Name the files that hold the concept** in the bullets that describe them.
+
+The user pins a question to a bullet or a diagram node and presses **Answer My
+Questions**. The question reaches you through `get_comments`, and you answer it
+with `revise_plan`, exactly as for a change plan.
 
 ## Revising a plan from comments
 
@@ -293,8 +338,8 @@ Flow can hand you a plan to build. The prompt looks like "Read plan `<id>` from
 Flow with get_plan, then implement it."
 
 1. **`get_plan`** with that id. The slides are the spec, in order.
-2. Work through them in order. The `files` slide names the paths the plan
-   expects to change; treat it as a starting point, not a limit.
+2. Work through them in order. The paths in the slides say where the plan
+   expects to change code; treat them as a starting point, not a limit.
 3. **If the plan turns out to be wrong, say so.** Do not quietly build something
    else. Explain what does not hold, and offer to revise the plan.
 4. When the plan changes during implementation — a step turns out to be

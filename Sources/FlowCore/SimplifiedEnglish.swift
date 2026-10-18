@@ -42,6 +42,9 @@ public enum SimplifiedEnglish {
         for (index, bullet) in (slide.bullets ?? []).enumerated() {
             found += check(bullet, slide: slide, field: "bullet \(index + 1)", limit: instructionWordLimit)
         }
+        if let question = slide.question {
+            found += check(question, slide: slide, field: "question", limit: descriptionWordLimit)
+        }
         if let body = slide.body {
             found += check(body, slide: slide, field: "body", limit: descriptionWordLimit)
         }

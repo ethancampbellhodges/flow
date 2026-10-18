@@ -20,6 +20,8 @@ public struct HistoryEntry: Codable, Sendable, Identifiable {
         case commentResolved
         case commentOrphaned
         case commentDeleted
+        case archived
+        case unarchived
     }
 
     public var id: UUID

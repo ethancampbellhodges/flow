@@ -1,8 +1,8 @@
 import SwiftUI
 import FlowCore
 
-/// Renders one slide. Bullets and file lists appear one item per advance;
-/// everything else appears at once.
+/// Renders one slide. Bullets appear one item per advance; everything else
+/// appears at once.
 struct SlideView: View {
 
     let slide: Slide
@@ -10,6 +10,12 @@ struct SlideView: View {
     let comments: [Comment]
     let onCommentOnMermaidNode: (String, String) -> Void
     let onCommentOnBullet: (Int, String) -> Void
+    /// The listener's choice on a quiz slide.
+    var quizChoice: Int? = nil
+    var onAnswer: (Int) -> Void = { _ in }
+    var onRevisit: (String) -> Void = { _ in }
+    /// On a diagram slide, what it adds to the diagram before it.
+    var diagramChange: MermaidSource.DiagramChange? = nil
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @AppStorage("presenter.baseFontSize") private var baseFontSize: Double = 34
@@ -24,12 +30,22 @@ struct SlideView: View {
         .accessibilityLabel("Slide: \(slide.title)")
     }
 
+    /// The question sits above the title, smaller and in secondary, so the
+    /// reader sees what the slide answers before the answer.
     private var title: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 10) {
-            Text(slide.title)
-                .font(.system(size: baseFontSize * (slide.kind == .title ? 1.5 : 1.0), weight: .semibold))
-            if !comments.isEmpty {
-                CommentBadge(count: comments.count)
+        VStack(alignment: .leading, spacing: 6) {
+            if let question = slide.question, !question.isEmpty {
+                Text(question)
+                    .font(.system(size: baseFontSize * 0.55, weight: .medium))
+                    .foregroundStyle(.secondary)
+                    .textSelection(.enabled)
+            }
+            HStack(alignment: .firstTextBaseline, spacing: 10) {
+                Text(slide.title)
+                    .font(.system(size: baseFontSize * (slide.kind == .title ? 1.5 : 1.0), weight: .semibold))
+                if !comments.isEmpty {
+                    CommentBadge(count: comments.count)
+                }
             }
         }
     }
@@ -62,9 +78,16 @@ struct SlideView: View {
                     // The diagram text used to sit at a fixed 16px while the
                     // rest of the slide scaled. Now it scales with it.
                     fontSize: baseFontSize * 0.38,
+                    change: diagramChange,
                     onNodeClick: onCommentOnMermaidNode
                 )
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
+                // Color alone does not say what the mark means.
+                if let diagramChange, !diagramChange.isEmpty {
+                    Label("Green marks what this diagram adds.", systemImage: "plus.circle")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
             }
 
         case .code:
@@ -78,8 +101,14 @@ struct SlideView: View {
                 .background(.quaternary.opacity(0.35), in: RoundedRectangle(cornerRadius: 10))
             }
 
-        case .files:
-            files
+        case .quiz:
+            QuizView(
+                slide: slide,
+                revealIndex: revealIndex,
+                choice: quizChoice,
+                onAnswer: onAnswer,
+                onRevisit: onRevisit
+            )
         }
     }
 
@@ -114,21 +143,6 @@ struct SlideView: View {
                     .accessibilityLabel("Comment on point \(index + 1)")
                 }
                 .modifier(Reveal(index: index, revealIndex: revealIndex, offset: reduceMotion ? 0 : 8))
-            }
-        }
-    }
-
-    private var files: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            ForEach(Array((slide.files ?? []).enumerated()), id: \.offset) { index, path in
-                HStack(spacing: 10) {
-                    Image(systemName: "doc.text").foregroundStyle(.secondary)
-                    Text(path)
-                        .font(.system(size: baseFontSize * 0.44, design: .monospaced))
-                        .textSelection(.enabled)
-                    Spacer(minLength: 0)
-                }
-                .modifier(Reveal(index: index, revealIndex: revealIndex, offset: reduceMotion ? 0 : 6))
             }
         }
     }

@@ -32,6 +32,27 @@ final class ClaudeSession {
     }
 
     private(set) var access: Access = .planning
+    /// The model the running process started with.
+    private var runningModel: String?
+
+    /// What the running session works on. The activity panel appears only in the
+    /// view that matches, so one plan's work never shows on another plan.
+    enum Job: Equatable {
+        case plan(UUID)    // revise or build an existing plan
+        case draft(UUID)   // a new plan or explanation, keyed by Draft.id
+    }
+
+    /// Set on every send. Cleared by `stop`, and kept after a run finishes so the
+    /// cost and the result stay on the screen that asked for them.
+    private(set) var job: Job?
+
+    func isWorking(on planID: UUID) -> Bool {
+        job == .plan(planID)
+    }
+
+    func isWorking(onDraft draftID: UUID) -> Bool {
+        job == .draft(draftID)
+    }
 
     enum State: Equatable {
         case idle
@@ -39,6 +60,23 @@ final class ClaudeSession {
         case working(String)      // what Claude is doing right now
         case failed(String)
     }
+
+    /// A plan the user asked for, which does not exist yet.
+    ///
+    /// The New Plan sheet closes as soon as it sends the request, so this is
+    /// what the main screen shows in its place. It lives until the plan lands
+    /// and the presenter opens.
+    struct Draft: Equatable, Identifiable {
+        let id = UUID()
+        let request: String
+        let projectPath: String
+        let kind: PlanKind
+        /// The staged image files, already copied into Flow's own storage.
+        let imagePaths: [String]
+    }
+
+    /// Set while Claude writes a plan the user asked for in the sheet.
+    private(set) var draft: Draft?
 
     struct TranscriptEntry: Identifiable {
         let id = UUID()
@@ -92,20 +130,23 @@ final class ClaudeSession {
             If you disagree with a \(noun), say so in its reply and pass keep_open: true instead of \
             changing the plan. Never leave a \(noun) unanswered.
 
-            \(Self.narrationRule)
+            \(AuthorRules.narration)
             """
         // Revising rewrites the plan, never the code.
-        send(prompt, planID: plan.id, workingDirectory: plan.project, access: .planning)
+        send(prompt, job: .plan(plan.id), workingDirectory: plan.project, access: .planning)
     }
 
     /// Asks Claude to write a brand new plan and publish it to Flow. This is
     /// how Flow is used to plan changes to itself: describe the change, and the
     /// plan appears in the library.
-    func createPlan(request: String, projectPath: String) {
+    func createPlan(request: String, projectPath: String, imagePaths: [String] = []) {
+        let draft = Draft(request: request, projectPath: projectPath, kind: .change, imagePaths: imagePaths)
+        self.draft = draft
         let prompt = """
             Write a plan for this change, and present it in Flow.
 
             \(request)
+            \(Self.imageRule(imagePaths))
 
             The project is at \(projectPath). Read whatever you need there first. \
             The plan must name real files and fit how the code actually works.
@@ -116,12 +157,19 @@ final class ClaudeSession {
             - One idea per slide, starting with a title slide.
             - Three to five bullets on a bullets slide, never more.
             - Two diagram slides: the flow today, then the flow after the change.
+            - A sequenceDiagram in both, unless the subject has no order.
             - The same Mermaid node ids in both diagrams.
             - diagramSteps on every diagram slide, to walk it node by node.
             - A code slide with one sample of the change, 20 lines at most.
-            - A files slide naming the paths you change. Say which paths are new files.
+            - The paths you change, named in the bullets of the slides that change them.
 
-            \(Self.narrationRule)
+            \(AuthorRules.storyBeats)
+
+            \(AuthorRules.questions)
+
+            \(AuthorRules.narration)
+
+            \(AuthorRules.quiz)
 
             Name the real files, types and functions the change touches. A plan that \
             only describes intent is hard to check.
@@ -130,17 +178,20 @@ final class ClaudeSession {
 
             Do not edit any files. This is a plan, not an implementation.
             """
-        send(prompt, planID: nil, workingDirectory: projectPath, access: .planning)
+        send(prompt, job: .draft(draft.id), workingDirectory: projectPath, access: .planning)
     }
 
     /// Asks Claude to explain how something works, and to present the answer in
     /// Flow. The answer is a document in the same library, with a different
     /// purpose: it describes the code that exists, and asks for no change.
-    func explain(request: String, projectPath: String) {
+    func explain(request: String, projectPath: String, imagePaths: [String] = []) {
+        let draft = Draft(request: request, projectPath: projectPath, kind: .explanation, imagePaths: imagePaths)
+        self.draft = draft
         let prompt = """
             Explain this, and present the explanation in Flow.
 
             \(request)
+            \(Self.imageRule(imagePaths))
 
             The project is at \(projectPath). Read the code that answers the question \
             first. Explain what the code does today. Do not propose a change.
@@ -151,31 +202,41 @@ final class ClaudeSession {
             - One idea per slide, starting with a title slide that names the question.
             - Three to five bullets on a bullets slide, never more.
             - A diagram slide for the parts and the calls between them.
+            - A sequenceDiagram there, unless the subject has no order.
             - A stable, meaningful id on every Mermaid node.
             - diagramSteps on every diagram slide, to walk it node by node.
             - A code slide with the real function or type, 20 lines at most.
-            - A files slide naming the files that hold the concept.
+            - The files that hold the concept, named in the bullets about them.
 
-            \(Self.narrationRule)
+            \(AuthorRules.questions)
+
+            \(AuthorRules.narration)
 
             \(Self.simplifiedEnglishRule)
 
             Do not edit any files. This is an explanation, not a change.
             """
-        send(prompt, planID: nil, workingDirectory: projectPath, access: .planning)
+        send(prompt, job: .draft(draft.id), workingDirectory: projectPath, access: .planning)
     }
 
-    /// The rule that keeps the voice and the screen together. The same wording
-    /// lives in SKILL.md and in the MCP tool descriptions.
-    private static let narrationRule = """
-        Match the narration to the slide. A bullet is a short phrase of 8 words \
-        at most. It names the point and stops. Write one stepNotes line for \
-        every bullet, in the same order. Open each line with that bullet's own \
-        words, then add one sentence the bullet does not say. Flow speaks line i \
-        as it reveals bullet i, so the reader hears what they read. Walk a \
-        diagram the same way with diagramSteps. Keep notes for the title, prose \
-        and code slides, which reveal at once.
-        """
+    /// Names the pictures the user attached, so Claude reads them before it
+    /// writes a word. Empty when there are none, so the prompt does not change.
+    private static func imageRule(_ paths: [String]) -> String {
+        guard !paths.isEmpty else { return "" }
+        let list = paths.map { "- \($0)" }.joined(separator: "\n")
+        return """
+
+            The user attached \(paths.count) image\(paths.count == 1 ? "" : "s"). Read each one with the \
+            Read tool before you write anything. Treat a picture as evidence.
+
+            \(list)
+            """
+    }
+
+    /// Drops the draft once the plan it asked for exists.
+    func clearDraft() {
+        draft = nil
+    }
 
     /// The same wording in every prompt, so the words do not drift apart.
     private static let simplifiedEnglishRule = """
@@ -202,7 +263,7 @@ final class ClaudeSession {
             Implement plan \(plan.id.uuidString), which is in Flow.
 
             1. Call get_plan to read it. The slides are the spec, in order.
-            2. Build it in \(project). The files slide says where to start, not where to stop.
+            2. Build it in \(project). The paths in the plan say where to start, not where to stop.
             3. Build and test as you go. Do not say it is done unless it compiles and \
             the tests pass.
             4. If part of the plan turns out to be wrong, stop and say so rather than \
@@ -213,7 +274,7 @@ final class ClaudeSession {
             Do not commit anything, and do not run git commands that discard work. Leave \
             the changes in the working tree.
             """
-        send(prompt, planID: plan.id, workingDirectory: project, access: .building)
+        send(prompt, job: .plan(plan.id), workingDirectory: project, access: .building)
     }
 
     /// Sends a message, starting the session first if it is not running.
@@ -222,12 +283,18 @@ final class ClaudeSession {
     /// planning and building replaces the running session.
     func send(
         _ prompt: String,
-        planID: UUID?,
+        job: Job,
         workingDirectory: String?,
         access: Access
     ) {
         if process != nil, access != self.access { stop() }
+        // The model is a launch flag, so a new model needs a new process. The
+        // stored session resumes, so Claude keeps what it already decided.
+        if process != nil, runningModel != settings.model { restart() }
         self.access = access
+        self.job = job
+        // Only an existing plan has a stored conversation to resume.
+        let planID: UUID? = if case .plan(let id) = job { id } else { nil }
         send(prompt, planID: planID, workingDirectory: workingDirectory)
     }
 
@@ -244,10 +311,19 @@ final class ClaudeSession {
         }
     }
 
+    /// Ends the process but keeps the job and the draft, unlike `stop()`.
+    private func restart() {
+        process?.terminate()
+        cleanUp()
+    }
+
     func stop() {
         process?.terminate()
         cleanUp()
         if isRunning { state = .idle }
+        // The user cancelled, so the plan they asked for is not coming.
+        draft = nil
+        job = nil
     }
 
     // MARK: Process
@@ -266,6 +342,7 @@ final class ClaudeSession {
         let process = Process()
         process.executableURL = binary
         process.arguments = arguments(planID: planID, workingDirectory: workingDirectory)
+        runningModel = settings.model
 
         // A GUI app launched from Finder has almost no PATH, and `claude`
         // shells out to other tools. Give it a usable one.
@@ -301,7 +378,9 @@ final class ClaudeSession {
         process.terminationHandler = { [weak self] finished in
             let tail = stderrTail.value
             Task { @MainActor in
-                self?.processEnded(status: finished.terminationStatus, stderr: tail)
+                // A restart already replaced this process. Its end is no news.
+                guard let self, self.process == nil || self.process === finished else { return }
+                self.processEnded(status: finished.terminationStatus, stderr: tail)
             }
         }
 
@@ -335,6 +414,9 @@ final class ClaudeSession {
         if let workingDirectory {
             arguments += ["--add-dir", workingDirectory]
         }
+        // The pictures live under the Flow root, not in the project, so the
+        // session needs that directory too.
+        arguments += ["--add-dir", paths.root.path]
         if let budget = settings.maximumSpendUSD {
             arguments += ["--max-budget-usd", String(budget)]
         }

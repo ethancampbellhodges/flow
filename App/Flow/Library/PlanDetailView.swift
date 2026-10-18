@@ -9,6 +9,8 @@ struct PlanDetailView: View {
 
     @Environment(PlanLibrary.self) private var library
     @Environment(ClaudeSession.self) private var session
+    @Environment(Narrator.self) private var narrator
+    @AppStorage("presenter.quiz") private var quizEnabled = true
     @State private var copiedPrompt = false
     @State private var confirmingBuild = false
     @State private var status: ProjectStatus?
@@ -20,7 +22,7 @@ struct PlanDetailView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 20) {
                 header
-                if session.isRunning || session.state != .idle {
+                if session.isWorking(on: plan.id) {
                     AgentActivityView()
                 }
                 commentsSection
@@ -53,6 +55,10 @@ struct PlanDetailView: View {
                     Label("Explanation", systemImage: "lightbulb")
                 }
                 Label("\(plan.slides.count) slides", systemImage: "rectangle.stack")
+                Label(
+                    ReadingTime.label(for: plan, includingQuiz: quizEnabled, speed: Double(narrator.speed)),
+                    systemImage: "clock"
+                )
                 if plan.version > 1 {
                     Label("Version \(plan.version)", systemImage: "clock.arrow.circlepath")
                 }
@@ -240,6 +246,19 @@ struct CommentCard: View {
                     .lineLimit(2)
             }
             Text(comment.text).font(.body)
+
+            // The pictures the user pinned with the comment.
+            if let images = comment.images, !images.isEmpty {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 8) {
+                        ForEach(images) { image in
+                            if let url = library.imageURL(image, planID: comment.planID) {
+                                ImageThumbnail(url: url, height: 72)
+                            }
+                        }
+                    }
+                }
+            }
 
             if let reply = comment.reply {
                 HStack(alignment: .top, spacing: 6) {

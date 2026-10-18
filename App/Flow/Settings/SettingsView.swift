@@ -106,9 +106,9 @@ struct ClaudeSettings: View {
         Form {
             Section {
                 Picker("Model", selection: $settings.model) {
-                    Text("Opus").tag("opus")
-                    Text("Sonnet").tag("sonnet")
-                    Text("Haiku").tag("haiku")
+                    ForEach(AgentSettings.models, id: \.alias) { model in
+                        Text(model.name).tag(model.alias)
+                    }
                 }
             }
 

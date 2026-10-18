@@ -3,9 +3,9 @@ import Foundation
 /// Checks the parts of a plan's structure that a machine can count.
 ///
 /// `SimplifiedEnglish` does this for the words. This does it for the shape: a
-/// change plan needs a files slide, a sample of the code, and a picture of the
-/// flow today and after the change. An explanation needs a diagram and the real
-/// code it talks about.
+/// change plan needs a sample of the code, and a picture of the flow today and
+/// after the change. An explanation needs a diagram and the real code it talks
+/// about.
 ///
 /// Both checks only report. They never refuse a plan, because the rules that
 /// need judgement — is this the right file, is this the right sample — live in
@@ -20,6 +20,10 @@ public enum PlanShape {
 
     /// More than this on one slide and the reader stops reading them.
     public static let bulletLimit = 5
+
+    /// A change plan ends with this many quiz questions. More than the top
+    /// tempts the author to pad the plan with easy questions.
+    public static let quizRange = 3...5
 
     public struct Finding: Sendable, Hashable {
         public let message: String
@@ -38,28 +42,40 @@ public enum PlanShape {
         var found: [Finding] = []
         found += structure(of: plan)
         found += longCode(in: plan)
-        found += missingPaths(in: plan)
         found += crowdedSlides(in: plan)
         found += longBullets(in: plan)
         found += missingStepNotes(in: plan)
         found += driftingStepNotes(in: plan)
         found += diagramWalk(in: plan)
+        found += flowcharts(in: plan)
+        found += missingSignposts(in: plan)
+        found += quiz(in: plan)
+        found += storyArc(in: plan)
+        found += questions(in: plan)
         return found
     }
 
     private static func structure(of plan: Plan) -> [Finding] {
         var found: [Finding] = []
         let diagrams = plan.slides.filter { $0.kind == .diagram }.count
-        let hasFiles = plan.slides.contains { $0.kind == .files }
         let hasCode = plan.slides.contains { $0.kind == .code }
 
         if plan.slides.first?.kind != .title {
             found.append(Finding(message: "No title slide first. Open with a title slide that names the subject."))
         }
+        // A reader who does not know the subject needs it before the detail.
+        let second = plan.slides.count > 1 ? plan.slides[1] : nil
+        if let second, second.kind != .prose, second.kind != .bullets {
+            found.append(Finding(
+                message: "No context slide second. Follow the title with prose or bullets that say why this matters."
+            ))
+        }
         switch plan.purpose {
         case .change:
-            if !hasFiles {
-                found.append(Finding(message: "No files slide. Name the paths you change."))
+            if !endsWithRisks(plan) {
+                found.append(Finding(
+                    message: "No risks slide last. End with a slide titled Risks that names what could go wrong."
+                ))
             }
             if !hasCode {
                 found.append(Finding(message: "No code slide. Show one sample edit, \(codeLineLimit) lines at most."))
@@ -76,11 +92,15 @@ public enum PlanShape {
             if !hasCode {
                 found.append(Finding(message: "No code slide. Show the real function or type."))
             }
-            if !hasFiles {
-                found.append(Finding(message: "No files slide. Name the files that hold the concept."))
-            }
         }
         return found
+    }
+
+    /// A change plan ends on what could go wrong, so the reader leaves with it
+    /// in mind. The quiz follows the risks, so it does not count here.
+    private static func endsWithRisks(_ plan: Plan) -> Bool {
+        guard let last = plan.slides(includingQuiz: false).last else { return false }
+        return words(in: last.title).contains { $0.hasPrefix("risk") }
     }
 
     // MARK: The narration matches the slide
@@ -114,15 +134,14 @@ public enum PlanShape {
         )]
     }
 
-    /// A revealed slide with no line per item speaks one blob over every
+    /// A revealed slide with no line per bullet speaks one blob over every
     /// reveal, so the voice runs ahead of the screen.
     private static func missingStepNotes(in plan: Plan) -> [Finding] {
         var wrong: [String] = []
-        for slide in plan.slides {
-            let items = slide.bullets ?? slide.files
-            guard let items, !items.isEmpty else { continue }
+        for slide in plan.slides where slide.kind != .quiz {
+            guard let items = slide.bullets, !items.isEmpty else { continue }
             let lines = slide.stepNotes ?? []
-            let noun = items.count == 1 ? "item" : "items"
+            let noun = items.count == 1 ? "bullet" : "bullets"
             if lines.isEmpty {
                 wrong.append("\(slide.title): no stepNotes for \(items.count) \(noun)")
             } else if lines.count != items.count {
@@ -131,7 +150,7 @@ public enum PlanShape {
         }
         guard !wrong.isEmpty else { return [] }
         return [Finding(
-            message: "Write one stepNotes line for every bullet or file, in the same order:",
+            message: "Write one stepNotes line for every bullet, in the same order:",
             detail: wrong
         )]
     }
@@ -140,7 +159,8 @@ public enum PlanShape {
     /// point. That is what makes a slide hard to follow.
     private static func driftingStepNotes(in plan: Plan) -> [Finding] {
         var drifting: [String] = []
-        for slide in plan.slides {
+        // A quiz line asks or explains. It need not repeat a choice.
+        for slide in plan.slides where slide.kind != .quiz {
             guard let items = slide.bullets, let lines = slide.stepNotes else { continue }
             for (index, item) in items.enumerated() {
                 guard index < lines.count else { continue }
@@ -214,23 +234,153 @@ public enum PlanShape {
         )]
     }
 
-    /// Reports paths that are not in the project. A new file is fine; the
-    /// message asks the author to say which ones are new.
-    private static func missingPaths(in plan: Plan) -> [Finding] {
-        guard let project = plan.project, !project.isEmpty else { return [] }
-        var isDirectory: ObjCBool = false
-        guard FileManager.default.fileExists(atPath: project, isDirectory: &isDirectory),
-              isDirectory.boolValue else { return [] }
+    /// Reports a flowchart. A sequence diagram shows an order of calls far
+    /// better, and most of what a plan explains has an order. A flowchart stays
+    /// right for a structure that has none, so this only reports it.
+    private static func flowcharts(in plan: Plan) -> [Finding] {
+        let charts = plan.slides
+            .filter { $0.kind == .diagram && MermaidSource.isFlowchart($0.mermaid ?? "") }
+            .map(\.title)
+        guard !charts.isEmpty else { return [] }
+        return [Finding(
+            message: "Flowchart diagrams. Use a sequence diagram unless the subject has no order:",
+            detail: charts
+        )]
+    }
 
-        let root = URL(fileURLWithPath: project)
-        let paths = plan.slides.flatMap { $0.files ?? [] }
-        let missing = paths.filter { path in
-            let url = path.hasPrefix("/") ? URL(fileURLWithPath: path) : root.appendingPathComponent(path)
-            return !FileManager.default.fileExists(atPath: url.path)
+    /// Reports a first spoken line that only says the title again.
+    ///
+    /// A listener needs a signpost: the first line says what the slide covers,
+    /// in words the title does not already hold.
+    private static func missingSignposts(in plan: Plan) -> [Finding] {
+        var flat: [String] = []
+        for slide in plan.slides {
+            // The question always adds words, so the check reads the line alone.
+            guard let line = slide.spokenLine(atStep: 0), !line.isEmpty else { continue }
+            let fresh = contentWords(in: line).subtracting(contentWords(in: slide.title))
+            guard fresh.isEmpty else { continue }
+            flat.append("\(slide.title): \"\(line)\"")
         }
+        guard !flat.isEmpty else { return [] }
+        return [Finding(
+            message: "First spoken lines that only repeat the title. Open each slide with a signpost:",
+            detail: flat
+        )]
+    }
+
+    // MARK: The quiz
+
+    /// The quiz closes a change plan: a few questions, after the last slide,
+    /// each with a line that asks and a line that explains.
+    private static func quiz(in plan: Plan) -> [Finding] {
+        var found: [Finding] = []
+        let questions = plan.slides.filter { $0.kind == .quiz }
+
+        if plan.purpose == .change, !quizRange.contains(questions.count) {
+            let have = questions.isEmpty ? "No quiz" : "\(questions.count) quiz slides"
+            found.append(Finding(
+                message: "\(have). End with \(quizRange.lowerBound) to \(quizRange.upperBound) quiz slides after the risks slide, on the important points only."
+            ))
+        }
+
+        // Every quiz slide comes after the last slide that teaches.
+        if let lastTaught = plan.slides.lastIndex(where: { $0.kind != .quiz }) {
+            let early = plan.slides[..<lastTaught].filter { $0.kind == .quiz }.map(\.title)
+            if !early.isEmpty {
+                found.append(Finding(
+                    message: "Quiz slides in the middle of the plan. Move each one after the last slide:",
+                    detail: early
+                ))
+            }
+        }
+
+        let wrongLines = questions.compactMap { slide -> String? in
+            let count = slide.stepNotes?.count ?? 0
+            return count == 2 ? nil : "\(slide.title): \(count) stepNotes"
+        }
+        if !wrongLines.isEmpty {
+            found.append(Finding(
+                message: "Write two stepNotes lines on every quiz slide: one asks the question, one explains the answer:",
+                detail: wrongLines
+            ))
+        }
+
+        let titles = Set(plan.slides.map(\.title))
+        let lost = questions.compactMap { slide -> String? in
+            guard let source = slide.source, !titles.contains(source) else { return nil }
+            return "\(slide.title): \(source)"
+        }
+        if !lost.isEmpty {
+            found.append(Finding(
+                message: "Quiz slides whose source names no slide title. Name the slide that teaches the point:",
+                detail: lost
+            ))
+        }
+        return found
+    }
+
+    // MARK: The story
+
+    /// A change plan tells a story: the situation, the complication, the
+    /// resolution, then the risks. Every slide but a quiz slide carries a
+    /// beat, every beat appears, and no beat comes before one it follows.
+    ///
+    /// An explanation describes code that exists. It has no complication to
+    /// resolve, so this check skips it.
+    private static func storyArc(in plan: Plan) -> [Finding] {
+        guard plan.purpose == .change else { return [] }
+        var found: [Finding] = []
+        let taught = plan.slides(includingQuiz: false)
+
+        let untagged = taught.filter { $0.beat == nil }.map(\.title)
+        if untagged.count == taught.count {
+            found.append(Finding(
+                message: "No story beats. Give each slide a beat: situation, complication, resolution or risk."
+            ))
+            return found
+        }
+        if !untagged.isEmpty {
+            found.append(Finding(message: "Slides with no story beat. Give each one a beat:", detail: untagged))
+        }
+
+        let present = Set(taught.compactMap(\.beat))
+        let missing = StoryBeat.allCases.filter { !present.contains($0) }.map(\.rawValue)
+        if !missing.isEmpty {
+            found.append(Finding(
+                message: "Missing story beats. Tell the whole story, in order:",
+                detail: missing
+            ))
+        }
+
+        var furthest: StoryBeat?
+        var early: [String] = []
+        for slide in taught {
+            guard let beat = slide.beat else { continue }
+            if let furthest, beat < furthest {
+                early.append("\(slide.title): \(beat.rawValue) after \(furthest.rawValue)")
+            }
+            furthest = max(furthest ?? beat, beat)
+        }
+        if !early.isEmpty {
+            found.append(Finding(
+                message: "Story beats out of order. Keep situation, complication, resolution, then risk:",
+                detail: early
+            ))
+        }
+        return found
+    }
+
+    // MARK: Questions
+
+    /// Every slide answers a question, and says it first. A quiz slide
+    /// already asks one, so it needs no other.
+    private static func questions(in plan: Plan) -> [Finding] {
+        let missing = plan.slides
+            .filter { $0.kind != .quiz && ($0.question?.isEmpty ?? true) }
+            .map(\.title)
         guard !missing.isEmpty else { return [] }
         return [Finding(
-            message: "Paths not found in the project, mark them new if they are new:",
+            message: "Slides with no question. Give each one the question it answers, high level first:",
             detail: missing
         )]
     }

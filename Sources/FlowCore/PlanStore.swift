@@ -133,6 +133,42 @@ public struct PlanStore: Sendable {
         return HistoryLog(folder: folder).read()
     }
 
+    // MARK: The archive
+
+    /// Marks a plan archived, or brings it back.
+    ///
+    /// The mark is a file in the plan's own folder, not a field in `plan.json`.
+    /// The app writes it, `flow-mcp` only reads it, so neither one writes the
+    /// other's file.
+    public func setArchived(_ archived: Bool, id: UUID) throws {
+        let folder = try folder(for: id)
+        let plan = try load(from: folder.planFile)
+        if archived {
+            try FlowJSON.writeAtomically(ArchiveMark(at: Date()), to: folder.archiveFile)
+        } else if folder.isArchived {
+            try FileManager.default.removeItem(at: folder.archiveFile)
+        }
+        HistoryLog(folder: folder).append(HistoryEntry(
+            kind: archived ? .archived : .unarchived,
+            version: plan.version,
+            summary: archived ? "Archived “\(plan.title)”" : "Brought “\(plan.title)” back from the archive"
+        ))
+    }
+
+    public func isArchived(id: UUID) -> Bool {
+        paths.folder(for: id)?.isArchived ?? false
+    }
+
+    /// The id of every archived plan, for the sidebar and for `list_plans`.
+    public func archivedIDs() -> Set<UUID> {
+        var ids: Set<UUID> = []
+        for folder in paths.planFolders() where folder.isArchived {
+            guard let plan = try? load(from: folder.planFile) else { continue }
+            ids.insert(plan.id)
+        }
+        return ids
+    }
+
     /// Removes the whole folder: plan, versions, comments and history.
     public func delete(id: UUID) throws {
         let folder = try folder(for: id)
@@ -154,6 +190,15 @@ public struct PlanStore: Sendable {
     public func validate(slides: [Slide]) throws {
         guard !slides.isEmpty else { throw PlanStoreError.emptyPlan }
         guard slides.count <= Self.maximumSlides else { throw PlanStoreError.tooManySlides(slides.count) }
+    }
+}
+
+/// The contents of `archived.json`. It records when the plan was archived.
+public struct ArchiveMark: Codable, Sendable {
+    public let at: Date
+
+    public init(at: Date) {
+        self.at = at
     }
 }
 
