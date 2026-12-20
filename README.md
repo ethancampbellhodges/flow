@@ -241,3 +241,32 @@ swift test                    # FlowCore: plan store, comment re-anchoring
 swift build -c release        # flow-mcp
 ./scripts/generate.sh         # regenerate the Xcode project after editing project.yml
 ```
+
+### Building and testing on Linux (cloud sessions, CI)
+
+The SwiftUI app needs macOS and Xcode. `FlowCore` and `flow-mcp` only use
+Foundation and the MCP SDK, so they build and test on Linux. That covers the
+plan model, stores, comment re-anchoring, markdown and plan-shape logic, and the
+MCP server.
+
+```bash
+./scripts/linux-toolchain.sh              # one-time: installs Swift to /opt/swift-root
+export PATH=$PATH:/opt/swift-root/usr/bin   # append, so its bundled grep does not shadow the system one
+swift build                               # FlowCore + flow-mcp
+swift test                                # FlowCoreTests
+```
+
+- Dependencies (swift-sdk, swift-nio, and others) need Swift 6.2 or newer. The
+  script defaults to the `6.2-jammy` image. Pass another tag to change it.
+- The script unpacks the official `swift` image from Docker Hub with `curl` and
+  `tar`. It needs no Docker daemon and no access to `download.swift.org`. If
+  `download.swift.org` is reachable, the installer from swift.org works as well.
+- Two spots differ by platform. `PlanWatcher` uses FSEvents on macOS and polls
+  file times elsewhere. `FlowJSON.write` uses `replaceItemAt` on macOS and POSIX
+  `rename` elsewhere, because the Linux Foundation's `replaceItemAt` fails.
+- Do not put the toolchain first in `PATH`: the image bundles its own `grep` and
+  other tools that need libraries this container lacks.
+- Not testable on Linux: `App/` (SwiftUI, speech, Neural Engine). Build it on a
+  Mac, or on a `macos-14` CI runner with `./scripts/generate.sh` and `xcodebuild`.
+- If a file under `Sources/FlowCore` imports an Apple-only framework, Linux
+  builds break. Keep FlowCore to Foundation, or guard with `#if canImport(...)`.

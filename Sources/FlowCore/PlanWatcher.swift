@@ -11,7 +11,12 @@ public final class PlanWatcher: @unchecked Sendable {
         case presentRequested
     }
 
+    #if canImport(CoreServices)
     private var stream: FSEventStreamRef?
+    #else
+    private var pollTimer: DispatchSourceTimer?
+    private var snapshot: [String: Date] = [:]
+    #endif
     private let queue = DispatchQueue(label: "com.flow.planwatcher")
     private var handler: (@Sendable (Change) -> Void)?
     private var pending: Set<String> = []
@@ -32,6 +37,11 @@ public final class PlanWatcher: @unchecked Sendable {
         self.handler = onChange
         try? paths.createDirectories()
 
+        startWatching()
+    }
+
+    #if canImport(CoreServices)
+    private func startWatching() {
         let watched = [paths.root.path] as CFArray
         var context = FSEventStreamContext(
             version: 0,
@@ -77,6 +87,44 @@ public final class PlanWatcher: @unchecked Sendable {
         FSEventStreamRelease(stream)
         self.stream = nil
     }
+    #else
+    /// No FSEvents off Apple platforms (Linux builds, CI): poll modification
+    /// times instead. Slower to notice a change, but the same debounce and
+    /// classification run on top of it.
+    private func startWatching() {
+        snapshot = scan()
+        let timer = DispatchSource.makeTimerSource(queue: queue)
+        timer.schedule(deadline: .now() + 0.1, repeating: 0.1)
+        timer.setEventHandler { [weak self] in
+            guard let self else { return }
+            let current = self.scan()
+            let changed = current.filter { self.snapshot[$0.key] != $0.value }.keys
+                + self.snapshot.keys.filter { current[$0] == nil }
+            self.snapshot = current
+            if !changed.isEmpty { self.received(paths: Array(changed)) }
+        }
+        pollTimer = timer
+        timer.resume()
+    }
+
+    public func stop() {
+        pollTimer?.cancel()
+        pollTimer = nil
+    }
+
+    private func scan() -> [String: Date] {
+        var result: [String: Date] = [:]
+        guard let walker = FileManager.default.enumerator(
+            at: paths.root, includingPropertiesForKeys: [.contentModificationDateKey]
+        ) else { return result }
+        for case let url as URL in walker {
+            let date = (try? url.resourceValues(forKeys: [.contentModificationDateKey]))?
+                .contentModificationDate
+            result[url.path] = date ?? .distantPast
+        }
+        return result
+    }
+    #endif
 
     private func received(paths: [String]) {
         queue.async {

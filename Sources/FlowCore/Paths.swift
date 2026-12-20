@@ -213,10 +213,20 @@ public enum FlowJSON {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         let temporary = directory.appendingPathComponent(".\(UUID().uuidString).tmp")
         try data.write(to: temporary, options: .atomic)
+        #if canImport(Darwin)
         if FileManager.default.fileExists(atPath: url.path) {
             _ = try FileManager.default.replaceItemAt(url, withItemAt: temporary)
         } else {
             try FileManager.default.moveItem(at: temporary, to: url)
         }
+        #else
+        // swift-corelibs-foundation's replaceItemAt fails on Linux. POSIX
+        // rename(2) replaces the target atomically, which is what we want.
+        if rename(temporary.path, url.path) != 0 {
+            let code = errno
+            try? FileManager.default.removeItem(at: temporary)
+            throw NSError(domain: NSPOSIXErrorDomain, code: Int(code))
+        }
+        #endif
     }
 }
